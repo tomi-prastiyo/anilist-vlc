@@ -8,6 +8,7 @@ const { TtlCache } = require('../dist/infrastructure/cache/TtlCache.js');
 const { MediaResolverService } = require('../dist/application/services/MediaResolverService.js');
 const { SyncProgressUseCase } = require('../dist/application/useCases/SyncProgressUseCase.js');
 const { BuildPresenceUseCase } = require('../dist/application/useCases/BuildPresenceUseCase.js');
+const { WebMediaPlayerAdapter } = require('../dist/infrastructure/adapters/WebMediaPlayerAdapter.js');
 
 test('AnimeTitleParser handles standard, numeric, season, movie, and hint cases', () => {
   const parser = new AnimeTitleParser();
@@ -328,5 +329,39 @@ test('Chrome extension manifest.json is valid and all referenced files exist', (
         `Missing extension script: ${file}`,
       );
     }
+  }
+});
+
+test('WebMediaPlayerAdapter accepts dynamic custom sources and shuts down cleanly', async () => {
+  const testPort = 47495;
+  const adapter = new WebMediaPlayerAdapter(testPort);
+  await adapter.start();
+
+  try {
+    const syncRes = await fetch(`http://127.0.0.1:${testPort}/api/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source: 'AnimePahe',
+        title: 'Solo Leveling',
+        episode: '12',
+        length: 1440,
+        time: 600,
+        state: 'playing',
+      }),
+    });
+    assert.equal(syncRes.status, 200);
+
+    const status = await adapter.getPlaybackStatus();
+    assert.equal(status?.source, 'animepahe');
+    assert.equal(status?.rawTitle, 'Solo Leveling');
+    assert.equal(status?.episodeHint, '12');
+
+    const healthRes = await fetch(`http://127.0.0.1:${testPort}/api/health`);
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.activeSource, 'animepahe');
+  } finally {
+    await adapter.stop();
   }
 });

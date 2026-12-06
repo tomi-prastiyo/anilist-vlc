@@ -1,6 +1,9 @@
 {
   "name": "anilist-vlc",
-  "version": "1.1.1",
+  "version": "1.2.0",
+  "engines": {
+    "node": ">=22.23.5"
+  },
   "description": "Auto-sync your local VLC and Web anime playback to AniList with Discord Rich Presence",
   "main": "./dist/presentation/electron/main.js",
   "scripts": {
@@ -9,6 +12,7 @@
     "build:ui": "npm run build --prefix ui",
     "build:backend": "tsc",
     "build": "npm run build:ui && npm run build:backend",
+    "build:extension": "node scripts/pack-extension.cjs",
     "test": "npm run build:backend && node --test tests/*.test.cjs",
     "electron:dev": "npm run build:backend && concurrently \"npm run dev --prefix ui\" \"wait-on tcp:5173 && cross-env NODE_ENV=development electron .\"",
     "electron:build": "npm run build && electron-builder"
@@ -24,8 +28,8 @@
     "@types/discord-rpc": "^4.0.8",
     "concurrently": "^10.0.3",
     "cross-env": "^10.1.0",
-    "electron": "^43.1.1",
-    "electron-builder": "^26.15.3",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
     "eslint": "^9.8.0",
     "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",

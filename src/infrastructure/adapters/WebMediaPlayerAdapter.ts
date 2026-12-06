@@ -18,12 +18,7 @@ export interface WebSyncPayload {
   state: PlaybackState;
 }
 
-const VALID_SOURCES = new Set<PlaybackSource>([
-  'bilibili',
-  'crunchyroll',
-  'youtube',
-  'web',
-]);
+const SAFE_SOURCE_REGEX = /^[a-z0-9_-]{1,32}$/i;
 
 /**
  * Local HTTP receiver for Chrome Extension playback telemetry with graceful shutdown.
@@ -191,8 +186,9 @@ export class WebMediaPlayerAdapter implements IMediaPlayerAdapter {
   }
 
   private updateState(data: Partial<WebSyncPayload>): void {
-    this.currentSource =
-      data.source && VALID_SOURCES.has(data.source) ? data.source : 'web';
+    const rawSource =
+      typeof data.source === 'string' ? data.source.trim().toLowerCase() : '';
+    this.currentSource = SAFE_SOURCE_REGEX.test(rawSource) ? rawSource : 'web';
     this.currentTitle = (data.title ?? '').trim();
     this.currentEpisode =
       data.episode !== undefined ? String(data.episode).trim() : '';

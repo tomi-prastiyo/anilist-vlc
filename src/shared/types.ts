@@ -26,7 +26,8 @@ export type PlaybackSource =
   | 'bilibili'
   | 'crunchyroll'
   | 'youtube'
-  | 'web';
+  | 'web'
+  | (string & {});
 
 export type ConnectionStatus = 'online' | 'offline' | 'warning' | 'unconfigured';
 
