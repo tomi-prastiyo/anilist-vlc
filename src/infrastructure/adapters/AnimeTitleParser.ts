@@ -1,91 +1,179 @@
-import { ITitleParser, ParsedTitle } from "../../domain";
+import { ITitleParser } from '../../domain';
+import { ParsedTitle } from '../../shared/types';
+
+const VIDEO_EXT_REGEX = /\.(mkv|mp4|avi|webm|mov|flv|m4v)$/i;
 
 /**
- * Anime Title Parser Adapter
- * Implements ITitleParser for extracting title and episode from filenames
+ * Rule-based anime filename and stream title parser.
+ * Preserves numeric titles (e.g., "86", "Mob Psycho 100", "Steins;Gate 0")
+ * while cleanly extracting season and episode numbers.
  */
 export class AnimeTitleParser implements ITitleParser {
-  parse(filename: string): ParsedTitle {
-    let title = this.sanitize(filename);
-    const [cleanTitle, episode] = this.extractEpisode(title);
+  parse(rawTitle: string, episodeHint?: string): ParsedTitle {
+    let cleaned = this.sanitize(rawTitle);
+    const season = this.extractSeason(cleaned);
 
+    if (episodeHint !== undefined && episodeHint !== '') {
+      const hintNum = parseInt(episodeHint, 10);
+      if (Number.isFinite(hintNum) && hintNum > 0) {
+        return {
+          title: this.finalCleanup(cleaned),
+          episode: hintNum,
+          season,
+        };
+      }
+    }
+
+    const { title, episode, detectedSeason } = this.extractEpisode(cleaned);
     return {
-      title: this.finalCleanup(cleanTitle),
+      title: this.finalCleanup(title),
       episode,
+      season: season ?? detectedSeason,
     };
   }
 
-  private sanitize(title: string): string {
-    let result = title.trim();
+  private sanitize(raw: string): string {
+    let result = raw.trim();
 
-    // Decode HTML entities
-    result = result.replace(/&#39;/g, "'");
-
-    // Remove file extension
-    if (result.endsWith(".mkv") || result.endsWith(".mp4")) {
-      result = result.slice(0, -4);
-    }
-
-    // Remove bracketed content [SubGroup], [1080p], etc.
-    result = result.replace(/[\s_.]*\[[^\]]*\][\s_.]*/g, "");
-
-    // Remove parenthesized content (BD), (Dual Audio), etc.
-    result = result.replace(/ *\([^)]*\) */g, "");
-
-    // Replace delimiters with spaces if no spaces exist
-    if (!result.includes(" ")) {
-      result = result.replace(/[\._]/g, " ");
-    }
-
-    // Clean up common suffixes
     result = result
-      .replace(" Episode Movie", " Episode 01")
-      .replace(" Episode OVA", " Episode")
-      .replace(" END Subbed", "")
-      .replace(" Subbed", "")
-      .replace("BD", "");
+      .replace(/&#39;/g, "'")
+      .replace(/&amp;/g, '&')
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>');
+
+    result = result.replace(VIDEO_EXT_REGEX, '');
+    result = result.replace(/[\s_.]*\[[^\]]*\][\s_.]*/g, ' ');
+    result = result.replace(/[\s_.]*【[^】]*】[\s_.]*/g, ' ');
+    result = result.replace(/\s*\([^)]*\)\s*/g, ' ');
+
+    if (!result.includes(' ')) {
+      result = result.replace(/[._]/g, ' ');
+    }
+
+    result = result
+      .replace(/\b(1080p|720p|480p|2160p|4K|HEVC|x264|x265|10bit|WEB-DL|BluRay|BD|Subbed|Dubbed|END)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
 
     return result;
   }
 
-  private extractEpisode(details: string): [string, string] {
-    const patterns = [
-      { regex: /(episode\s?|ep|e)(\d+)/i, group: 2 },
-      { regex: /\d+x(\d+)/i, group: 1 },
-      { regex: /(\d+)v\d+/i, group: 1 },
-      { regex: /(\d+)$/i, group: 1 },
-      { regex: /(\d+)/i, group: 1 },
-    ];
+  private extractSeason(text: string): number | null {
+    const seasonMatch =
+      text.match(/\b(?:Season|Musim)\s*(\d{1,2})\b/i) ??
+      text.match(/\bS(\d{1,2})\b/i) ??
+      text.match(/\b(\d{1,2})x\d{1,4}\b/i);
 
-    // Try with full string and dash-separated parts
-    const parts = [details];
-    if (details.includes("-")) {
-      const dashIndex = details.indexOf("-");
-      parts.push(details.substring(0, dashIndex).trim());
-      parts.push(details.substring(dashIndex + 1).trim());
+    if (!seasonMatch) return null;
+    const num = parseInt(seasonMatch[1], 10);
+    return Number.isFinite(num) && num > 0 ? num : null;
+  }
+
+  private extractEpisode(text: string): {
+    title: string;
+    episode: number | null;
+    detectedSeason: number | null;
+  } {
+    if (/\bEpisode\s+Movie\b/i.test(text)) {
+      return {
+        title: text.replace(/\bEpisode\s+Movie\b/i, ''),
+        episode: 1,
+        detectedSeason: null,
+      };
     }
 
-    for (const part of parts) {
-      for (const { regex, group } of patterns) {
-        const match = part.match(regex);
-        if (match && !isNaN(Number(match[group]))) {
-          const cleanedPart = part.replace(match[0], "");
-          return [cleanedPart, match[group]];
-        }
+    if (/\bEpisode\s+OVA\b/i.test(text)) {
+      return {
+        title: text.replace(/\bEpisode\s+OVA\b/i, ''),
+        episode: null,
+        detectedSeason: null,
+      };
+    }
+
+    // 1. Season x Episode (e.g., "Attack on Titan 2x05")
+    const sxeMatch = text.match(/\b(\d{1,2})x(\d{1,4})\b/i);
+    if (sxeMatch) {
+      const seasonNum = parseInt(sxeMatch[1], 10);
+      const epNum = parseInt(sxeMatch[2], 10);
+      if (epNum > 0) {
+        return {
+          title: text.slice(0, sxeMatch.index).trim(),
+          episode: epNum,
+          detectedSeason: seasonNum > 0 ? seasonNum : null,
+        };
       }
     }
 
-    return [parts.join(", "), ""];
+    // 2. Explicit episode keyword ("Episode 12", "Ep. 04", "E12")
+    const explicitMatch = text.match(
+      /(?:\s*[-|]\s*)?\b(?:episode|ep\.?|e)\s*[:.]?\s*(\d{1,4})\b/i,
+    );
+    if (explicitMatch && explicitMatch.index !== undefined) {
+      const epNum = parseInt(explicitMatch[1], 10);
+      if (epNum > 0) {
+        return {
+          title: text.slice(0, explicitMatch.index).trim(),
+          episode: epNum,
+          detectedSeason: null,
+        };
+      }
+    }
+
+    // 3. Dash-separated episode ("86 - Eighty Six - 01" or "Mob Psycho 100 - 05")
+    const dashMatch = text.match(/\s+-\s+(\d{1,4})(?:v\d+)?(?:\s*$|\s+-\s+.*$)/i);
+    if (dashMatch && dashMatch.index !== undefined) {
+      const epNum = parseInt(dashMatch[1], 10);
+      if (epNum > 0) {
+        return {
+          title: text.slice(0, dashMatch.index).trim(),
+          episode: epNum,
+          detectedSeason: null,
+        };
+      }
+    }
+
+    // 4. Versioned episode ("Some Anime Name 08v2")
+    const versionMatch = text.match(/\s(\d{1,4})v\d+\b/i);
+    if (versionMatch && versionMatch.index !== undefined) {
+      const epNum = parseInt(versionMatch[1], 10);
+      if (epNum > 0) {
+        return {
+          title: text.slice(0, versionMatch.index).trim(),
+          episode: epNum,
+          detectedSeason: null,
+        };
+      }
+    }
+
+    // 5. Trailing standalone positive number not part of Season/Part/Cour
+    const trailingMatch = text.match(/\s(\d{1,4})$/);
+    if (trailingMatch && trailingMatch.index !== undefined) {
+      const prefix = text.slice(0, trailingMatch.index);
+      const isSeasonOrPart = /\b(?:Season|Part|Cour|Musim|Vol\.?)$/i.test(
+        prefix.trim(),
+      );
+      const epNum = parseInt(trailingMatch[1], 10);
+      if (!isSeasonOrPart && epNum > 0) {
+        return {
+          title: prefix.trim(),
+          episode: epNum,
+          detectedSeason: null,
+        };
+      }
+    }
+
+    return {
+      title: text,
+      episode: null,
+      detectedSeason: null,
+    };
   }
 
   private finalCleanup(title: string): string {
-    let result = title;
-
-    // Remove everything after " - " (usually episode info)
-    if (result.includes(" - ")) {
-      result = result.substring(0, result.indexOf(" - "));
-    }
-
-    return result.trim();
+    return title
+      .replace(/[\s\-|:.]+$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 }

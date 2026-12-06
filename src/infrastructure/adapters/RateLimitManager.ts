@@ -1,129 +1,105 @@
-import { logger } from "../logger";
+import { RATE_LIMIT_DEFAULTS } from '../../shared/constants';
+import { RateLimitInfo } from '../../shared/types';
+import { logger } from '../logger';
+import { sleep } from '../utils/async';
+
+type RateLimitListener = (info: RateLimitInfo) => void;
 
 /**
- * Rate Limit Manager for AniList API
- * Handles rate limiting (90 requests/minute), burst limiting, and retry logic
+ * Singleton rate limit coordinator for AniList API requests.
+ * Serializes requests, enforces burst protection, and tracks X-RateLimit headers.
  */
 export class RateLimitManager {
-  private requestLimit: number = 90; // Default: 90 requests per minute
-  private remainingRequests: number = 90;
-  private resetTime: number = Date.now() + 60000; // Reset every 60 seconds
-  private lastRequestTime: number = 0;
-  private minRequestInterval: number = 100; // Minimum 100ms between requests (burst protection)
-  private requestQueue: Array<() => Promise<any>> = [];
-  private isProcessingQueue: boolean = false;
+  private limit: number = RATE_LIMIT_DEFAULTS.REQUESTS_PER_MINUTE;
+  private remaining: number = RATE_LIMIT_DEFAULTS.REQUESTS_PER_MINUTE;
+  private resetAt: number = Date.now() + RATE_LIMIT_DEFAULTS.WINDOW_MS;
+  private lastRequestTime = 0;
+  private readonly queue: Array<() => Promise<void>> = [];
+  private isProcessing = false;
+  private readonly listeners = new Set<RateLimitListener>();
 
-  /**
-   * Check if we have room to make a request
-   * If we're out of requests, wait until reset or throw error
-   */
-  async waitForAvailableSlot(): Promise<void> {
-    const now = Date.now();
-
-    // Reset limit if window has passed
-    if (now >= this.resetTime) {
-      this.resetTime = now + 60000;
-      this.remainingRequests = this.requestLimit;
-    }
-
-    // If we have requests available, check burst limit
-    if (this.remainingRequests > 0) {
-      const timeSinceLastRequest = now - this.lastRequestTime;
-      if (timeSinceLastRequest < this.minRequestInterval) {
-        await this.sleep(this.minRequestInterval - timeSinceLastRequest);
-      }
-      return;
-    }
-
-    // Out of requests, need to wait for reset
-    const waitTime = this.resetTime - now;
-    logger.warn(
-      `[RateLimit] Out of requests. Waiting ${Math.ceil(waitTime / 1000)}s until reset...`,
-    );
-    await this.sleep(waitTime + 100);
+  subscribe(listener: RateLimitListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
-  /**
-   * Update rate limit info from response headers
-   */
+  getInfo(): RateLimitInfo {
+    const now = Date.now();
+    if (now >= this.resetAt) {
+      this.resetAt = now + RATE_LIMIT_DEFAULTS.WINDOW_MS;
+      this.remaining = this.limit;
+    }
+
+    return {
+      remaining: this.remaining,
+      limit: this.limit,
+      resetAt: this.resetAt,
+      isWarning:
+        this.remaining < this.limit * RATE_LIMIT_DEFAULTS.WARNING_RATIO,
+      isCritical:
+        this.remaining < this.limit * RATE_LIMIT_DEFAULTS.CRITICAL_RATIO,
+    };
+  }
+
   updateFromHeaders(headers: Headers): void {
-    const limitHeader = headers.get("X-RateLimit-Limit");
-    const remainingHeader = headers.get("X-RateLimit-Remaining");
-    const resetHeader = headers.get("X-RateLimit-Reset");
+    const limitHeader = headers.get('X-RateLimit-Limit');
+    const remainingHeader = headers.get('X-RateLimit-Remaining');
+    const resetHeader = headers.get('X-RateLimit-Reset');
 
     if (limitHeader) {
-      this.requestLimit = parseInt(limitHeader, 10);
+      const parsed = parseInt(limitHeader, 10);
+      if (Number.isFinite(parsed) && parsed > 0) this.limit = parsed;
     }
 
     if (remainingHeader) {
-      this.remainingRequests = parseInt(remainingHeader, 10);
+      const parsed = parseInt(remainingHeader, 10);
+      if (Number.isFinite(parsed) && parsed >= 0) this.remaining = parsed;
     }
 
     if (resetHeader) {
       const resetTimestamp = parseInt(resetHeader, 10);
-      this.resetTime = resetTimestamp * 1000; // Convert to milliseconds
+      if (Number.isFinite(resetTimestamp)) {
+        this.resetAt = resetTimestamp * 1000;
+      }
     }
 
     this.lastRequestTime = Date.now();
+    this.notify();
   }
 
-  /**
-   * Handle 429 Too Many Requests response
-   * Parse Retry-After header and wait accordingly
-   */
   async handleRateLimitError(headers: Headers): Promise<void> {
-    const retryAfter = headers.get("Retry-After");
-    const resetHeader = headers.get("X-RateLimit-Reset");
+    const retryAfter = headers.get('Retry-After');
+    const resetHeader = headers.get('X-RateLimit-Reset');
 
-    let waitSeconds = 60; // Default 60 seconds
-
+    let waitSeconds = 60;
     if (retryAfter) {
-      // Retry-After can be in seconds or HTTP date format
-      const retryAfterValue = parseInt(retryAfter, 10);
-      if (!isNaN(retryAfterValue)) {
-        waitSeconds = retryAfterValue;
-      }
+      const parsed = parseInt(retryAfter, 10);
+      if (Number.isFinite(parsed) && parsed > 0) waitSeconds = parsed;
     } else if (resetHeader) {
       const resetTimestamp = parseInt(resetHeader, 10);
-      waitSeconds = Math.max(1, resetTimestamp - Math.floor(Date.now() / 1000));
+      if (Number.isFinite(resetTimestamp)) {
+        waitSeconds = Math.max(
+          1,
+          resetTimestamp - Math.floor(Date.now() / 1000),
+        );
+      }
     }
 
-    this.remainingRequests = 0;
-    this.resetTime = Date.now() + waitSeconds * 1000;
+    this.remaining = 0;
+    this.resetAt = Date.now() + waitSeconds * 1000;
+    this.notify();
 
     logger.warn(
-      `[RateLimit] Rate limit exceeded. Waiting ${waitSeconds}s before retrying...`,
+      `[RateLimit] Limit exceeded. Waiting ${waitSeconds}s before retrying.`,
     );
-    await this.sleep(waitSeconds * 1000);
+    await sleep(waitSeconds * 1000);
   }
 
-  /**
-   * Get current rate limit status
-   */
-  getStatus(): {
-    remainingRequests: number;
-    requestLimit: number;
-    resetTime: number;
-    canMakeRequest: boolean;
-  } {
-    const now = Date.now();
-    const canMakeRequest = this.remainingRequests > 0 && now < this.resetTime;
-
-    return {
-      remainingRequests: this.remainingRequests,
-      requestLimit: this.requestLimit,
-      resetTime: this.resetTime,
-      canMakeRequest,
-    };
-  }
-
-  /**
-   * Queue a request to be processed sequentially
-   * This prevents burst limiting
-   */
   async queueRequest<T>(requestFn: () => Promise<T>): Promise<T> {
-    return new Promise((resolve, reject) => {
-      this.requestQueue.push(async () => {
+    return new Promise<T>((resolve, reject) => {
+      this.queue.push(async () => {
         try {
           const result = await requestFn();
           resolve(result);
@@ -131,40 +107,52 @@ export class RateLimitManager {
           reject(error);
         }
       });
-
-      this.processQueue();
+      void this.processQueue();
     });
   }
 
-  /**
-   * Process queued requests sequentially
-   */
-  private async processQueue(): Promise<void> {
-    if (this.isProcessingQueue || this.requestQueue.length === 0) {
+  private async waitForAvailableSlot(): Promise<void> {
+    const now = Date.now();
+    if (now >= this.resetAt) {
+      this.resetAt = now + RATE_LIMIT_DEFAULTS.WINDOW_MS;
+      this.remaining = this.limit;
+    }
+
+    if (this.remaining > 0) {
+      const elapsed = now - this.lastRequestTime;
+      if (elapsed < RATE_LIMIT_DEFAULTS.MIN_INTERVAL_MS) {
+        await sleep(RATE_LIMIT_DEFAULTS.MIN_INTERVAL_MS - elapsed);
+      }
       return;
     }
 
-    this.isProcessingQueue = true;
+    const waitMs = Math.max(100, this.resetAt - now + 100);
+    logger.warn(
+      `[RateLimit] Quota exhausted. Waiting ${Math.ceil(waitMs / 1000)}s until reset.`,
+    );
+    await sleep(waitMs);
+  }
 
-    while (this.requestQueue.length > 0) {
-      const request = this.requestQueue.shift();
-      if (request) {
-        await this.waitForAvailableSlot();
-        try {
-          await request();
-        } catch (error) {
-          logger.error("[RateLimit] Error processing queued request:", error);
-        }
-      }
+  private async processQueue(): Promise<void> {
+    if (this.isProcessing) return;
+    this.isProcessing = true;
+
+    while (this.queue.length > 0) {
+      const task = this.queue.shift();
+      if (!task) continue;
+      await this.waitForAvailableSlot();
+      await task();
     }
 
-    this.isProcessingQueue = false;
+    this.isProcessing = false;
   }
 
-  /**
-   * Sleep utility
-   */
-  private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+  private notify(): void {
+    const info = this.getInfo();
+    for (const listener of this.listeners) {
+      listener(info);
+    }
   }
 }
+
+export const rateLimitManager = new RateLimitManager();

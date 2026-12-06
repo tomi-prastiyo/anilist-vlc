@@ -1,96 +1,241 @@
-import { Client } from "@xhayper/discord-rpc";
-import { IPresenceService, DiscordActivity } from "../../domain";
-import { logger } from "../logger";
+import { Client } from '@xhayper/discord-rpc';
+import { DiscordActivity, IPresenceService } from '../../domain';
+import { DEFAULTS } from '../../shared/constants';
+import { ConnectionStatus } from '../../shared/types';
+import { logger } from '../logger';
 
 /**
- * Discord Rich Presence Adapter
- * Implements IPresenceService for Discord RPC
+ * Discord Rich Presence adapter with diff-aware updates and exponential backoff reconnect.
  */
 export class DiscordPresenceAdapter implements IPresenceService {
-  private readonly client: Client;
-  private readyCallback?: () => void;
-
-  constructor(clientId: string) {
-    this.client = new Client({ clientId });
-  }
-
+  private client: Client | null = null;
   private isConnecting = false;
   private isConnected = false;
+  private hasActivePresence = false;
   private lastError?: string;
+  private lastSentActivity: DiscordActivity | null = null;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private reconnectDelayMs: number = DEFAULTS.DISCORD_RECONNECT_BASE_MS;
+  private disposed = false;
+
+  constructor(
+    private readonly clientId: string,
+    private readonly enabled: boolean = true,
+  ) {}
 
   async connect(): Promise<void> {
-    this.client.on("ready", () => {
-      this.isConnected = true;
-      this.isConnecting = false;
-      logger.info(`Discord RPC connected as ${this.client.user?.username}`);
-      this.readyCallback?.();
-    });
+    this.disposed = false;
+    if (!this.enabled || !this.clientId) return;
 
-    this.client.on("disconnected", () => {
-      this.isConnected = false;
-      logger.warn("Discord RPC disconnected.");
-    });
-
+    this.ensureClient();
     await this.tryConnect();
   }
 
-  private async tryConnect() {
-    if (this.isConnecting || this.isConnected) return;
-    this.isConnecting = true;
-
-    try {
-      this.lastError = undefined;
-      await this.client.login();
-      this.isConnected = true;
-      this.isConnecting = false;
-      logger.info(`Discord RPC login resolved. User: ${this.client.user?.username || 'unknown'}`);
-    } catch (error: any) {
-      this.isConnecting = false;
-      this.lastError = error.message;
-      logger.warn("Could not connect to Discord RPC (is Discord running?): " + error.message);
-      // We don't throw here so it doesn't crash. We'll retry in setActivity if needed.
-    }
-  }
-
   async disconnect(): Promise<void> {
-    if (this.isConnected || this.isConnecting) {
+    this.disposed = true;
+    this.clearReconnectTimer();
+
+    if (this.client && (this.isConnected || this.isConnecting)) {
       try {
+        if (this.hasActivePresence) {
+          await this.client.user?.clearActivity().catch(() => {});
+        }
         await this.client.destroy();
-      } catch (err) {
-        logger.error("Error disconnecting Discord client:", err);
+      } catch (error) {
+        logger.warn(
+          `[DiscordRPC] Error during disconnect: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
-      this.isConnected = false;
-      this.isConnecting = false;
     }
+
+    this.client = null;
+    this.isConnected = false;
+    this.isConnecting = false;
+    this.hasActivePresence = false;
+    this.lastSentActivity = null;
   }
 
   async setActivity(activity: DiscordActivity): Promise<void> {
+    if (!this.enabled || !this.clientId) return;
+
     if (!this.isConnected) {
-      await this.tryConnect();
+      if (!this.isConnecting && !this.reconnectTimer) {
+        await this.tryConnect();
+      }
       if (!this.isConnected) return;
     }
+
+    if (!this.hasActivityChanged(activity)) {
+      return;
+    }
+
     try {
-      await this.client.user?.setActivity(activity);
-    } catch (error: any) {
-      this.lastError = error.message;
-      logger.error(`Failed to set Discord activity: ${error.message}`);
+      await this.client?.user?.setActivity(activity);
+      this.hasActivePresence = true;
+      this.lastSentActivity = { ...activity };
+      this.lastError = undefined;
+    } catch (error) {
+      this.lastError = error instanceof Error ? error.message : String(error);
+      logger.error(`[DiscordRPC] Failed to set activity: ${this.lastError}`);
     }
   }
 
   async clearActivity(): Promise<void> {
-    if (!this.isConnected) return;
-    await this.client.user?.clearActivity();
+    if (!this.isConnected || !this.hasActivePresence) return;
+
+    try {
+      await this.client?.user?.clearActivity();
+    } catch (error) {
+      logger.warn(
+        `[DiscordRPC] Failed to clear activity: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      this.hasActivePresence = false;
+      this.lastSentActivity = null;
+    }
   }
 
-  onReady(callback: () => void): void {
-    this.readyCallback = callback;
+  getHealthStatus(): {
+    status: ConnectionStatus;
+    message: string;
+    username?: string;
+    enabled: boolean;
+  } {
+    if (!this.enabled) {
+      return {
+        status: 'unconfigured',
+        message: 'Disabled in settings',
+        enabled: false,
+      };
+    }
+
+    if (!this.clientId) {
+      return {
+        status: 'unconfigured',
+        message: 'Discord Client ID not configured',
+        enabled: true,
+      };
+    }
+
+    if (this.isConnected) {
+      const username = this.client?.user?.username;
+      return {
+        status: 'online',
+        message: username ? `Connected as ${username}` : 'Connected to Discord',
+        username,
+        enabled: true,
+      };
+    }
+
+    return {
+      status: 'offline',
+      message: this.lastError || 'Waiting for Discord desktop client...',
+      enabled: true,
+    };
   }
 
-  getUsername(): string | undefined {
-    return this.client.user?.username;
+  private ensureClient(): void {
+    if (this.client) return;
+
+    const client = new Client({ clientId: this.clientId });
+    client.on('ready', () => {
+      this.isConnected = true;
+      this.isConnecting = false;
+      this.lastError = undefined;
+      this.reconnectDelayMs = DEFAULTS.DISCORD_RECONNECT_BASE_MS;
+      this.clearReconnectTimer();
+      logger.info(`[DiscordRPC] Connected as ${client.user?.username}`);
+    });
+
+    client.on('disconnected', () => {
+      this.isConnected = false;
+      this.hasActivePresence = false;
+      this.lastSentActivity = null;
+      logger.warn('[DiscordRPC] Disconnected');
+      this.scheduleReconnect();
+    });
+
+    this.client = client;
   }
 
-  getLastError(): string | undefined {
-    return this.lastError;
+  private async tryConnect(): Promise<void> {
+    if (this.disposed || this.isConnecting || this.isConnected || !this.client) {
+      return;
+    }
+
+    this.isConnecting = true;
+    try {
+      await this.client.login();
+      this.isConnected = true;
+      this.lastError = undefined;
+      this.reconnectDelayMs = DEFAULTS.DISCORD_RECONNECT_BASE_MS;
+    } catch (error) {
+      this.lastError =
+        error instanceof Error ? error.message : 'Discord not detected';
+      logger.debug(`[DiscordRPC] Connection attempt failed: ${this.lastError}`);
+      this.scheduleReconnect();
+    } finally {
+      this.isConnecting = false;
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (
+      this.disposed ||
+      !this.enabled ||
+      !this.clientId ||
+      this.isConnected ||
+      this.reconnectTimer
+    ) {
+      return;
+    }
+
+    const delay = this.reconnectDelayMs;
+    this.reconnectDelayMs = Math.min(
+      DEFAULTS.DISCORD_RECONNECT_MAX_MS,
+      this.reconnectDelayMs * 2,
+    );
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.ensureClient();
+      void this.tryConnect();
+    }, delay);
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private hasActivityChanged(next: DiscordActivity): boolean {
+    const prev = this.lastSentActivity;
+    if (!prev) return true;
+
+    if (
+      prev.details !== next.details ||
+      prev.state !== next.state ||
+      prev.largeImageKey !== next.largeImageKey ||
+      prev.smallImageKey !== next.smallImageKey
+    ) {
+      return true;
+    }
+
+    const prevHasTime = prev.startTimestamp !== undefined;
+    const nextHasTime = next.startTimestamp !== undefined;
+    if (prevHasTime !== nextHasTime) return true;
+
+    if (prevHasTime && nextHasTime) {
+      const drift = Math.abs(
+        (next.startTimestamp ?? 0) - (prev.startTimestamp ?? 0),
+      );
+      if (drift > DEFAULTS.DISCORD_SEEK_DRIFT_SECONDS) {
+        return true;
+      }
+    }
+
+    return false;
   }
 }

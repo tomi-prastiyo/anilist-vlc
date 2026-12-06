@@ -1,266 +1,99 @@
+import { DiscordActivity } from '../../domain';
+import { ANILIST_ENDPOINTS, DISCORD_LIMITS } from '../../shared/constants';
 import {
-  IAnimeRepository,
-  IMediaPlayerAdapter,
-  ITitleParser,
-  DiscordActivity,
-  PlaybackStatus,
+  AuthProfile,
+  MediaInfo,
   ParsedTitle,
-} from "../../domain";
+  PlaybackStatus,
+} from '../../shared/types';
 
-export interface PresenceData {
-  activity: DiscordActivity;
-  parsedTitle: ParsedTitle;
-  playbackStatus: PlaybackStatus;
-  stateLabel: string;
-}
-
-const DEFAULT_IMAGE = "https://pbs.twimg.com/media/GCSoXH4acAAQWWP.png";
-const DEFAULT_TEXT = "AniList Anime";
-
-interface ImageData {
-  imageUrl: string;
-  imageText: string;
-  avatarUrl: string;
-  avatarText: string;
-  animeUrl?: string;
-  episodes?: number;
-  genres?: string[];
-  score?: number;
-  season?: string;
-  year?: number;
-  status?: string;
+export interface BuildPresenceInput {
+  playback: PlaybackStatus;
+  parsed: ParsedTitle;
+  media?: MediaInfo;
+  profile?: AuthProfile | null;
 }
 
 /**
- * Use Case: Build Presence Activity
- * Constructs Discord Rich Presence payload from playback data
+ * Pure builder for Discord Rich Presence activity payloads.
  */
 export class BuildPresenceUseCase {
-  private imageCache = new Map<string, ImageData>();
+  build(input: BuildPresenceInput): DiscordActivity {
+    const { playback, parsed, media, profile } = input;
+    const isPlaying = playback.state === 'playing';
+    const stateIcon = isPlaying ? '▶' : '⏸';
+    const title = media?.title || parsed.title || playback.rawTitle;
 
-  constructor(
-    private readonly animeRepository: IAnimeRepository,
-    private readonly mediaPlayer: IMediaPlayerAdapter,
-    private readonly titleParser: ITitleParser,
-  ) {}
-
-  /**
-   * Build Discord activity from current playback state
-   */
-  async execute(username: string): Promise<PresenceData | null> {
-    const playbackStatus = await this.mediaPlayer.getPlaybackStatus();
-    if (!playbackStatus) return null;
-
-    const parsedTitle = this.titleParser.parse(playbackStatus.title);
-    const imageData = await this.getImageData(parsedTitle.title, username);
-    const stateLabel = this.capitalize(playbackStatus.state);
-
-    const activity = this.buildActivity(
-      playbackStatus,
-      parsedTitle,
-      imageData,
-      stateLabel,
-      username,
-    );
-
-    return { activity, parsedTitle, playbackStatus, stateLabel };
-  }
-
-  private async getImageData(
-    title: string,
-    username: string,
-  ): Promise<ImageData> {
-    const cacheKey = `${username}:${title}`;
-    if (this.imageCache.has(cacheKey)) {
-      return this.imageCache.get(cacheKey)!;
-    }
-
-    let result: ImageData | null = null;
-
-    try {
-        // Try to get anime cover image and details
-        let searchResults = await this.animeRepository.searchMedia(title);
-        let bestMatchId: number | undefined;
-
-        if (searchResults.length > 0) {
-          bestMatchId = searchResults[0].id;
-          // Prioritize the season/part the user is actually watching
-          try {
-            const watchingList = await this.animeRepository.getWatchingList(username);
-            const userMediaIds = new Set(watchingList.map(entry => entry.mediaId));
-            const match = searchResults.find(r => userMediaIds.has(r.id));
-            if (match) {
-              bestMatchId = match.id;
-            }
-          } catch (e) {
-            // Silently fallback
-          }
-        } else {
-          // Fuzzy match against watching list if search yields no results (due to extreme localization)
-          try {
-            const watchingList = await this.animeRepository.getWatchingList(username);
-            let searchTitle = title;
-            
-            // Translate the original title to English to maximize overlap with AniList's English titles
-            try {
-              const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(title)}`;
-              const res = await fetch(url);
-              if (res.ok) {
-                const json = await res.json();
-                if (json[0]?.[0]?.[0]) searchTitle = json[0][0][0];
-              }
-            } catch (e) {}
-
-            const searchWords = searchTitle.toLowerCase().split(/\W+/).filter(w => w.length > 2);
-            
-            let maxOverlap = 0;
-            for (const entry of watchingList) {
-              const entryTitles = [entry.title, entry.englishTitle, ...(entry.synonyms || [])].filter(Boolean) as string[];
-              for (const t of entryTitles) {
-                const tWords = t.toLowerCase().split(/\W+/).filter(w => w.length > 2);
-                const overlap = searchWords.filter(w => tWords.includes(w)).length;
-                if (overlap > maxOverlap && overlap >= 1) {
-                  maxOverlap = overlap;
-                  bestMatchId = entry.mediaId;
-                }
-              }
-            }
-          } catch (e) {}
-        }
-
-        if (bestMatchId) {
-          const media = await this.animeRepository.getMediaCover(bestMatchId);
-          const avatarUrl = await this.animeRepository.getUserAvatar(username);
-          const animeUrl = `https://anilist.co/anime/${bestMatchId}`;
-          if (media?.coverImage) {
-          result = {
-            imageUrl: media.coverImage,
-            imageText: media.title,
-            avatarUrl: avatarUrl || DEFAULT_IMAGE,
-            avatarText: username,
-            animeUrl,
-            episodes: media.episodes,
-            genres: media.genres?.slice(0, 3),
-            score: media.averageScore,
-            season: media.season,
-            year: media.startDate?.year,
-            status: media.status,
-          };
-        }
+    let episodeInfo: string;
+    if (parsed.episode !== null) {
+      const total = media?.episodes ?? '?';
+      episodeInfo = `${stateIcon} Episode ${parsed.episode}/${total}`;
+      if (media?.episodes) {
+        const pct = Math.min(
+          100,
+          Math.round((parsed.episode / media.episodes) * 100),
+        );
+        episodeInfo += ` (${pct}%)`;
       }
-    } catch {
-      // Fallback to user avatar
-    }
-
-    if (!result) {
-      try {
-        const avatarUrl = await this.animeRepository.getUserAvatar(username);
-        if (avatarUrl) {
-          result = {
-            imageUrl: DEFAULT_IMAGE,
-            imageText: DEFAULT_TEXT,
-            avatarUrl,
-            avatarText: username,
-          };
-        }
-      } catch {
-        // Use default
-      }
-    }
-
-    if (!result) {
-      result = {
-        imageUrl: DEFAULT_IMAGE,
-        imageText: DEFAULT_TEXT,
-        avatarUrl: DEFAULT_IMAGE,
-        avatarText: username,
-      };
-    }
-
-    this.imageCache.set(cacheKey, result);
-    return result;
-  }
-
-  private buildActivity(
-    status: PlaybackStatus,
-    parsed: ParsedTitle,
-    image: ImageData,
-    stateLabel: string,
-    username: string,
-  ): DiscordActivity {
-    const isPlaying = status.state === "playing";
-    const stateIcon = isPlaying ? "▶️" : "⏸️";
-
-    // Build episode progress
-    let episodeInfo = "";
-    if (parsed.episode) {
-      const totalEpisodes = image.episodes || "?";
-      const episodeNum = parseInt(parsed.episode);
-
-      episodeInfo = `${stateIcon} Episode ${parsed.episode}/${totalEpisodes}`;
-
-      // Add progress percentage
-      if (image.episodes) {
-        const progressPercent = Math.round((episodeNum / image.episodes) * 100);
-        episodeInfo += ` (${progressPercent}%)`;
-      }
-
       if (!isPlaying) {
-        episodeInfo += " • Paused";
+        episodeInfo += ' · Paused';
       }
     } else {
-      episodeInfo = `${stateIcon} ${stateLabel}`;
+      episodeInfo = `${stateIcon} ${isPlaying ? 'Watching' : 'Paused'}`;
     }
 
-    // Build details with genre and score
-    let details = image.imageText || parsed.title;
+    const stateParts = [episodeInfo];
+    if (media?.averageScore) {
+      stateParts.push(`★ ${media.averageScore}/100`);
+    }
 
-    // Build state with additional info
-    const stateParts: string[] = [episodeInfo];
-    if (image.score) stateParts.push(`★ ${image.score}/100`);
-    const state = stateParts.join("  ");
+    const tooltipParts = [
+      title,
+      media?.season && media?.year ? `${media.season} ${media.year}` : null,
+      media?.genres?.slice(0, 2).join(', ') || null,
+    ].filter((part): part is string => Boolean(part));
+
+    const profileUrl = profile?.username
+      ? `${ANILIST_ENDPOINTS.USER_BASE_URL}/${encodeURIComponent(profile.username)}`
+      : undefined;
 
     const activity: DiscordActivity = {
-      details: this.truncate(details, 128),
-      detailsUrl: image.animeUrl,
-      state: this.truncate(state, 128),
+      details: this.truncate(title, DISCORD_LIMITS.MAX_TEXT_LENGTH),
+      detailsUrl: media?.siteUrl,
+      state: this.truncate(stateParts.join('  '), DISCORD_LIMITS.MAX_TEXT_LENGTH),
       instance: true,
-      largeImageKey: image.imageUrl,
-      largeImageUrl: image.animeUrl || image.imageUrl,
+      largeImageKey: media?.coverImage || DISCORD_LIMITS.FALLBACK_IMAGE_KEY,
+      largeImageUrl: media?.siteUrl || media?.coverImage,
       largeImageText: this.truncate(
-        [
-          image.imageText || parsed.title,
-          image.season && image.year ? `${image.season} ${image.year}` : null,
-          image.genres?.slice(0, 2).join(", ") ?? null,
-        ]
-          .filter(Boolean)
-          .join(" · "),
-        128
+        tooltipParts.join(' · ') || DISCORD_LIMITS.FALLBACK_TEXT,
+        DISCORD_LIMITS.MAX_TEXT_LENGTH,
       ),
-      smallImageKey: image.avatarUrl,
-      smallImageUrl: `https://anilist.co/user/${username}`,
-      smallImageText: this.truncate(`AniList: ${image.avatarText}`, 128),
-      type: 3, // 3 means "Watching"
+      smallImageKey: profile?.avatarUrl || DISCORD_LIMITS.FALLBACK_IMAGE_KEY,
+      smallImageUrl: profileUrl,
+      smallImageText: this.truncate(
+        profile?.username
+          ? `AniList: ${profile.username}`
+          : DISCORD_LIMITS.FALLBACK_TEXT,
+        DISCORD_LIMITS.MAX_TEXT_LENGTH,
+      ),
+      type: DISCORD_LIMITS.ACTIVITY_TYPE_WATCHING,
     };
 
-    if (isPlaying) {
-      activity.startTimestamp = Math.round(Date.now() / 1000 - status.time);
+    if (isPlaying && playback.length > 0) {
+      const nowSec = Math.round(Date.now() / 1000);
+      activity.startTimestamp = Math.round(nowSec - playback.time);
       activity.endTimestamp = Math.round(
-        Date.now() / 1000 + (status.length - status.time),
+        nowSec + Math.max(0, playback.length - playback.time),
       );
     }
 
-    const buttons = [];
-    if (image.animeUrl) {
-      buttons.push({ label: "View Anime", url: image.animeUrl });
+    const buttons: Array<{ label: string; url: string }> = [];
+    if (media?.siteUrl) {
+      buttons.push({ label: 'View Anime', url: media.siteUrl });
     }
-    if (username) {
-      buttons.push({
-        label: "AniList Profile",
-        url: `https://anilist.co/user/${username}`,
-      });
+    if (profileUrl) {
+      buttons.push({ label: 'AniList Profile', url: profileUrl });
     }
-
     if (buttons.length > 0) {
       activity.buttons = buttons;
     }
@@ -268,12 +101,8 @@ export class BuildPresenceUseCase {
     return activity;
   }
 
-  private capitalize(str: string): string {
-    return str.charAt(0).toUpperCase() + str.slice(1);
-  }
-
-  private truncate(str: string, maxLen: number): string {
-    if (str.length <= maxLen) return str;
-    return str.slice(0, maxLen - 3) + "...";
+  private truncate(text: string, maxLength: number): string {
+    if (text.length <= maxLength) return text;
+    return `${text.slice(0, maxLength - 3)}...`;
   }
 }

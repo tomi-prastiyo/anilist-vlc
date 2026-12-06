@@ -1,89 +1,108 @@
-import * as http from 'http';
-import { IMediaPlayerAdapter, PlaybackStatus } from "../../domain";
-import { logger } from "../logger";
+import http from 'http';
+import { IMediaPlayerAdapter } from '../../domain';
+import { DEFAULTS } from '../../shared/constants';
+import {
+  ConnectionStatus,
+  PlaybackSource,
+  PlaybackState,
+  PlaybackStatus,
+} from '../../shared/types';
+import { logger } from '../logger';
 
 export interface WebSyncPayload {
+  source?: PlaybackSource;
   title: string;
   episode?: string;
   length: number;
   time: number;
-  state: 'playing' | 'paused' | 'stopped';
+  state: PlaybackState;
 }
 
+const VALID_SOURCES = new Set<PlaybackSource>([
+  'bilibili',
+  'crunchyroll',
+  'youtube',
+  'web',
+]);
+
+/**
+ * Local HTTP receiver for Chrome Extension playback telemetry with graceful shutdown.
+ */
 export class WebMediaPlayerAdapter implements IMediaPlayerAdapter {
   private server: http.Server | null = null;
-  private port = 47392;
-
-  // In-memory state
-  private currentState: 'playing' | 'paused' | 'stopped' = 'stopped';
-  private currentTitle = "";
-  private currentEpisode = "";
+  private isListening = false;
+  private currentSource: PlaybackSource = 'web';
+  private currentTitle = '';
+  private currentEpisode = '';
   private currentLength = 0;
   private currentTime = 0;
-  private lastPingTime = 0;
+  private currentState: PlaybackState = 'stopped';
+  private lastPingAt = 0;
 
-  constructor(port = 47392) {
-    this.port = port;
-    this.startServer();
-  }
+  constructor(
+    private readonly port: number = DEFAULTS.WEB_SYNC_PORT,
+    private readonly onSyncCallback?: () => void,
+  ) {}
 
-  private startServer() {
-    this.server = http.createServer((req, res) => {
-      // CORS headers to allow extension to send data
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  async start(): Promise<void> {
+    if (this.server) {
+      await this.stop();
+    }
 
-      if (req.method === 'OPTIONS') {
-        res.writeHead(204);
-        res.end();
-        return;
-      }
+    return new Promise((resolve) => {
+      const server = http.createServer((req, res) => {
+        this.handleRequest(req, res);
+      });
 
-      if (req.method === 'POST' && req.url === '/api/sync') {
-        let body = '';
-        req.on('data', chunk => {
-          body += chunk.toString();
-        });
-        req.on('end', () => {
-          try {
-            const data: WebSyncPayload = JSON.parse(body);
-            this.updateState(data);
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ success: true }));
-          } catch (e) {
-            logger.error("WebMediaPlayerAdapter: Failed to parse payload", e);
-            res.writeHead(400);
-            res.end('Invalid JSON');
-          }
-        });
-      } else {
-        res.writeHead(404);
-        res.end('Not Found');
-      }
-    });
+      server.on('error', (err) => {
+        this.isListening = false;
+        logger.error(
+          `[WebSyncServer] Failed on port ${this.port}: ${err.message}`,
+        );
+        resolve();
+      });
 
-    this.server.on('error', (err: any) => {
-      logger.error(`WebMediaPlayerAdapter: Failed to start server on port ${this.port}`, err);
-    });
-
-    this.server.listen(this.port, '127.0.0.1', () => {
-      logger.info(`🌐 WebMediaPlayerAdapter listening on http://127.0.0.1:${this.port}`);
+      server.listen(this.port, DEFAULTS.WEB_SYNC_HOST, () => {
+        this.server = server;
+        this.isListening = true;
+        logger.info(
+          `[WebSyncServer] Listening on http://${DEFAULTS.WEB_SYNC_HOST}:${this.port}`,
+        );
+        resolve();
+      });
     });
   }
 
-  private updateState(data: WebSyncPayload) {
-    this.currentTitle = data.title;
-    this.currentEpisode = data.episode || "";
-    this.currentLength = data.length || 0;
-    this.currentTime = data.time || 0;
-    this.currentState = data.state;
-    this.lastPingTime = Date.now();
+  async stop(): Promise<void> {
+    if (!this.server) return;
+
+    const server = this.server;
+    this.server = null;
+    this.isListening = false;
+
+    await new Promise<void>((resolve) => {
+      server.closeAllConnections?.();
+      server.close(() => resolve());
+    });
   }
 
-  private isStale(): boolean {
-    // If no ping for 15 seconds, assume closed/stopped
-    return Date.now() - this.lastPingTime > 15000;
+  getActiveSource(): PlaybackSource | undefined {
+    if (this.isStale() || this.currentState === 'stopped') return undefined;
+    return this.currentSource;
+  }
+
+  getHealthStatus(): { status: ConnectionStatus; message: string } {
+    if (!this.isListening) {
+      return { status: 'offline', message: 'Web extension server offline' };
+    }
+
+    const activeSource = this.getActiveSource();
+    return {
+      status: 'online',
+      message: activeSource
+        ? `Receiving from ${activeSource} (port ${this.port})`
+        : `Ready on port ${this.port}`,
+    };
   }
 
   async getPlaybackStatus(): Promise<PlaybackStatus | null> {
@@ -91,24 +110,102 @@ export class WebMediaPlayerAdapter implements IMediaPlayerAdapter {
       this.currentState = 'stopped';
     }
 
-    if (this.currentState === 'stopped') {
+    if (this.currentState === 'stopped' || !this.currentTitle) {
       return null;
     }
 
     return {
-      title: this.currentEpisode 
-        ? `${this.currentTitle} - Episode ${this.currentEpisode}` 
-        : this.currentTitle,
-      state: this.currentState,
-      time: this.currentTime,
+      source: this.currentSource,
+      rawTitle: this.currentTitle,
+      episodeHint: this.currentEpisode || undefined,
       length: this.currentLength,
+      time: this.currentTime,
+      state: this.currentState,
     };
   }
 
-  stop() {
-    if (this.server) {
-      this.server.close();
-      this.server = null;
+  private handleRequest(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): void {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
     }
+
+    if (req.method === 'GET' && req.url === '/api/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          port: this.port,
+          activeSource: this.getActiveSource() ?? null,
+        }),
+      );
+      return;
+    }
+
+    if (req.method === 'POST' && req.url === '/api/sync') {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk.toString();
+        if (body.length > 65536) {
+          req.destroy();
+        }
+      });
+
+      req.on('end', () => {
+        try {
+          const payload = JSON.parse(body) as Partial<WebSyncPayload>;
+          if (!payload || typeof payload.title !== 'string') {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: false, error: 'Missing title' }));
+            return;
+          }
+
+          const prevState = this.currentState;
+          const prevTitle = this.currentTitle;
+          this.updateState(payload);
+
+          if (prevState !== this.currentState || prevTitle !== this.currentTitle) {
+            this.onSyncCallback?.();
+          }
+
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: true }));
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Invalid JSON' }));
+        }
+      });
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('Not Found');
+  }
+
+  private updateState(data: Partial<WebSyncPayload>): void {
+    this.currentSource =
+      data.source && VALID_SOURCES.has(data.source) ? data.source : 'web';
+    this.currentTitle = (data.title ?? '').trim();
+    this.currentEpisode =
+      data.episode !== undefined ? String(data.episode).trim() : '';
+    this.currentLength = Math.max(0, Number(data.length) || 0);
+    this.currentTime = Math.max(0, Number(data.time) || 0);
+    this.currentState =
+      data.state === 'playing' || data.state === 'paused'
+        ? data.state
+        : 'stopped';
+    this.lastPingAt = Date.now();
+  }
+
+  private isStale(): boolean {
+    return Date.now() - this.lastPingAt > DEFAULTS.WEB_STALE_TIMEOUT_MS;
   }
 }

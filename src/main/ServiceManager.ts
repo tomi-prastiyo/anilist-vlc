@@ -1,116 +1,262 @@
+import { shell } from 'electron';
 import {
-  AniListRepository,
+  BuildPresenceUseCase,
+  MediaResolverService,
+  SyncProgressUseCase,
+  TitleTranslatorService,
+} from '../application';
+import {
+  AniListAuthService,
+  AniListClient,
+  AnimeTitleParser,
+  ConfigStore,
+  DiscordPresenceAdapter,
+  MultiMediaPlayerAdapter,
   VlcPlayerAdapter,
   WebMediaPlayerAdapter,
-  MultiMediaPlayerAdapter,
-  DiscordPresenceAdapter,
-  AniListAuthAdapter,
-  AnimeTitleParser,
-} from "../infrastructure";
-import { appConfig, reloadConfig } from "../infrastructure/config/AppConfig";
-import { logger } from "../infrastructure/logger";
-import { StatusPollingController } from "../presentation/controllers/StatusPollingController";
-import { configStore } from "../infrastructure/config/ConfigStore";
+  configStore,
+  logger,
+  rateLimitManager,
+} from '../infrastructure';
+import {
+  AppSettings,
+  AppSettingsPatch,
+  AppSnapshot,
+  AuthProfile,
+  ServiceHealth,
+  SyncProgressResult,
+  VlcSettings,
+  VlcTestResult,
+} from '../shared/types';
+import { SyncOrchestrator } from '../presentation/controllers/SyncOrchestrator';
 
+type SnapshotListener = (snapshot: AppSnapshot) => void;
+
+/**
+ * Coordinates lifecycle, dependency wiring, and IPC actions for all backend services.
+ */
 export class ServiceManager {
-  private controller: StatusPollingController | null = null;
-  public presenceService: DiscordPresenceAdapter | null = null;
-  private mediaPlayer: MultiMediaPlayerAdapter | null = null;
+  private readonly aniListClient: AniListClient;
+  private readonly authService: AniListAuthService;
+  private readonly mediaResolver: MediaResolverService;
+  private readonly syncProgress: SyncProgressUseCase;
+  private readonly buildPresence: BuildPresenceUseCase;
+  private readonly titleParser: AnimeTitleParser;
+
+  private vlcAdapter: VlcPlayerAdapter | null = null;
   private webAdapter: WebMediaPlayerAdapter | null = null;
+  private discordAdapter: DiscordPresenceAdapter | null = null;
+  private orchestrator: SyncOrchestrator | null = null;
+  private unsubscribeRateLimit: (() => void) | null = null;
+  private readonly snapshotListeners = new Set<SnapshotListener>();
 
-  async start(): Promise<void> {
-    logger.info("🎬 Starting anilist-vlc backend service via ServiceManager...");
-    reloadConfig(); // Ensure we have the latest config
-
-    // Create infrastructure adapters
-    const animeRepository = new AniListRepository(appConfig.anilist.accessToken);
-
-    const vlcAdapter = new VlcPlayerAdapter({
-      host: appConfig.vlc.host,
-      port: appConfig.vlc.port,
-      password: appConfig.vlc.password,
-    });
-
-    this.webAdapter = new WebMediaPlayerAdapter();
-
-    this.mediaPlayer = new MultiMediaPlayerAdapter([vlcAdapter, this.webAdapter]);
-
-    this.presenceService = new DiscordPresenceAdapter(
-      appConfig.discord.clientId,
+  constructor(private readonly store: ConfigStore = configStore) {
+    const settings = this.store.getSettings();
+    this.aniListClient = new AniListClient(
+      settings.anilist.accessToken,
+      rateLimitManager,
     );
-
-    const authService = new AniListAuthAdapter({
-      clientId: appConfig.anilist.clientId,
-      clientSecret: appConfig.anilist.clientSecret,
-      redirectUri: appConfig.anilist.redirectUri,
-      authCode: appConfig.anilist.authCode,
-      envPath: appConfig.paths.envFile,
-    });
-
-    const titleParser = new AnimeTitleParser();
-
-    // Create and start the controller
-    this.controller = new StatusPollingController(
-      this.presenceService,
-      animeRepository,
-      this.mediaPlayer,
-      authService,
-      titleParser,
-      appConfig.anilist.username,
-      Boolean(appConfig.anilist.authCode),
-      Boolean(appConfig.anilist.accessToken),
+    this.mediaResolver = new MediaResolverService(
+      this.aniListClient,
+      new TitleTranslatorService(),
     );
-
-    await this.controller.start(15000); // Poll every 15 seconds
+    this.authService = new AniListAuthService(
+      this.store,
+      this.aniListClient,
+      (url) => shell.openExternal(url),
+      () => this.mediaResolver.clearCaches(),
+    );
+    this.syncProgress = new SyncProgressUseCase(
+      this.aniListClient,
+      this.mediaResolver,
+    );
+    this.buildPresence = new BuildPresenceUseCase();
+    this.titleParser = new AnimeTitleParser();
   }
 
-  stop(): void {
-    if (this.controller) {
-      logger.info("Stopping backend services...");
-      this.controller.stop();
-      this.controller = null;
+  onSnapshotChange(listener: SnapshotListener): () => void {
+    this.snapshotListeners.add(listener);
+    return () => {
+      this.snapshotListeners.delete(listener);
+    };
+  }
+
+  async start(): Promise<void> {
+    const settings = this.store.getSettings();
+    logger.info('[ServiceManager] Starting backend services...');
+
+    this.aniListClient.setAccessToken(settings.anilist.accessToken);
+    if (settings.anilist.accessToken && !settings.anilist.username) {
+      await this.authService.verifySession();
     }
-    
+
+    const latestSettings = this.store.getSettings();
+
+    this.vlcAdapter = new VlcPlayerAdapter(latestSettings.vlc);
+    this.webAdapter = new WebMediaPlayerAdapter(latestSettings.sync.webPort, () => {
+      this.orchestrator?.triggerImmediatePoll();
+    });
+    await this.webAdapter.start();
+
+    const mediaPlayer = new MultiMediaPlayerAdapter([
+      this.vlcAdapter,
+      this.webAdapter,
+    ]);
+
+    this.discordAdapter = new DiscordPresenceAdapter(
+      latestSettings.discord.clientId,
+      latestSettings.discord.enabled,
+    );
+
+    this.orchestrator = new SyncOrchestrator({
+      mediaPlayer,
+      presenceService: this.discordAdapter,
+      titleParser: this.titleParser,
+      mediaResolver: this.mediaResolver,
+      syncProgress: this.syncProgress,
+      buildPresence: this.buildPresence,
+      getSettings: () => this.store.getSettings(),
+      getHealth: () => this.buildHealth(),
+      getRateLimit: () => rateLimitManager.getInfo(),
+      onSnapshotChange: (snapshot) => this.emitSnapshot(snapshot),
+    });
+
+    this.unsubscribeRateLimit?.();
+    this.unsubscribeRateLimit = rateLimitManager.subscribe(() => {
+      this.orchestrator?.notifyHealthChanged();
+    });
+
+    await this.orchestrator.start(latestSettings.sync.pollIntervalMs);
+  }
+
+  async stop(): Promise<void> {
+    logger.info('[ServiceManager] Stopping backend services...');
+    this.unsubscribeRateLimit?.();
+    this.unsubscribeRateLimit = null;
+
+    if (this.orchestrator) {
+      this.orchestrator.stop();
+      this.orchestrator = null;
+    }
+
     if (this.webAdapter) {
-      this.webAdapter.stop();
+      await this.webAdapter.stop();
       this.webAdapter = null;
     }
-    
-    // Disconnect services if needed
-    if (this.presenceService) {
-      this.presenceService.disconnect();
+
+    if (this.discordAdapter) {
+      await this.discordAdapter.disconnect();
+      this.discordAdapter = null;
     }
+
+    this.vlcAdapter = null;
   }
 
   async restart(): Promise<void> {
-    this.stop();
+    await this.stop();
     await this.start();
   }
 
-  getStatus() {
-    const config = configStore.getConfig();
-    // In a real app we might poll VLC or Discord dynamically.
-    // For now we return whether they are configured and basic info.
+  getSettings(): AppSettings {
+    return this.store.getSettings();
+  }
+
+  async updateSettings(patch: AppSettingsPatch): Promise<AppSettings> {
+    const updated = this.store.updateSettings(patch);
+    await this.restart();
+    return updated;
+  }
+
+  async startLogin(): Promise<string> {
+    return this.authService.startLogin();
+  }
+
+  async exchangeCode(code: string): Promise<AuthProfile> {
+    const profile = await this.authService.exchangeCode(code);
+    this.orchestrator?.notifyHealthChanged();
+    this.orchestrator?.triggerImmediatePoll();
+    return profile;
+  }
+
+  async logout(): Promise<void> {
+    this.authService.logout();
+    this.orchestrator?.notifyHealthChanged();
+  }
+
+  async manualSync(): Promise<SyncProgressResult | null> {
+    if (!this.orchestrator) return null;
+    return this.orchestrator.manualSync();
+  }
+
+  async testVlcConnection(vlc: VlcSettings): Promise<VlcTestResult> {
+    return VlcPlayerAdapter.testConnection(vlc);
+  }
+
+  getSnapshot(): AppSnapshot {
+    if (this.orchestrator) {
+      return this.orchestrator.getSnapshot();
+    }
+
     return {
-      discord: {
-        connected: this.presenceService ? !!this.presenceService.getUsername() : false,
-        username: this.presenceService?.getUsername() || "Unknown",
-        error: this.presenceService?.getLastError(),
-      },
+      health: this.buildHealth(),
+      nowPlaying: null,
+      rateLimit: rateLimitManager.getInfo(),
+      syncHistory: [],
+    };
+  }
+
+  private buildHealth(): ServiceHealth {
+    const settings = this.store.getSettings();
+    const vlcHealth = this.vlcAdapter?.getHealthStatus() ?? {
+      status: 'offline',
+      message: 'VLC monitor inactive',
+    };
+    const webHealth = this.webAdapter?.getHealthStatus() ?? {
+      status: 'offline',
+      message: 'Web server offline',
+    };
+    const discordHealth = this.discordAdapter?.getHealthStatus() ?? {
+      status: settings.discord.enabled ? 'offline' : 'unconfigured',
+      message: settings.discord.enabled ? 'Disconnected' : 'Disabled in settings',
+      enabled: settings.discord.enabled,
+    };
+
+    const authenticated = Boolean(settings.anilist.accessToken);
+    const profile: AuthProfile | undefined =
+      authenticated && settings.anilist.username
+        ? {
+            userId: settings.anilist.userId ?? 0,
+            username: settings.anilist.username,
+            avatarUrl: settings.anilist.avatarUrl,
+          }
+        : undefined;
+
+    return {
       vlc: {
-        configured: !!config.vlc?.port,
-        host: config.vlc?.host || '127.0.0.1',
-        port: config.vlc?.port || '8080',
+        status: vlcHealth.status,
+        message: vlcHealth.message,
+        host: settings.vlc.host,
+        port: settings.vlc.port,
       },
       web: {
-        listening: !!this.webAdapter,
-        port: 47392
+        status: webHealth.status,
+        message: webHealth.message,
+        port: settings.sync.webPort,
+        activeSource: this.webAdapter?.getActiveSource(),
       },
+      discord: discordHealth,
       anilist: {
-        authenticated: !!config.anilist?.accessToken,
-        username: config.anilist?.username || 'Unknown',
-      }
+        status: authenticated ? 'online' : 'unconfigured',
+        authenticated,
+        profile,
+      },
     };
+  }
+
+  private emitSnapshot(snapshot: AppSnapshot): void {
+    for (const listener of this.snapshotListeners) {
+      listener(snapshot);
+    }
   }
 }
 

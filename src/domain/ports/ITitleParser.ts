@@ -1,12 +1,8 @@
-import { ParsedTitle } from "../entities";
+import { ParsedTitle } from '../entities';
 
 /**
- * Port: ITitleParser
- * Defines the contract for parsing media titles from filenames
+ * Port defining anime title & episode extraction.
  */
 export interface ITitleParser {
-  /**
-   * Parse a filename into title and episode number
-   */
-  parse(filename: string): ParsedTitle;
+  parse(rawTitle: string, episodeHint?: string): ParsedTitle;
 }

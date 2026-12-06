@@ -1,13 +1,9 @@
-import { PlaybackStatus } from "../entities";
+import { ConnectionStatus, PlaybackStatus } from '../../shared/types';
 
 /**
- * Port: IMediaPlayerAdapter
- * Defines the contract for media player integrations
- * This abstraction allows swapping VLC with other players
+ * Port defining media player status inspection.
  */
 export interface IMediaPlayerAdapter {
-  /**
-   * Get current playback status from the media player
-   */
   getPlaybackStatus(): Promise<PlaybackStatus | null>;
+  getHealthStatus(): { status: ConnectionStatus; message: string };
 }

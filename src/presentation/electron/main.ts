@@ -1,28 +1,30 @@
-import { app, BrowserWindow, Tray, Menu, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, Tray } from 'electron';
 import path from 'path';
-import { configStore } from '../../infrastructure/config/ConfigStore';
 import { logger } from '../../infrastructure/logger';
 import { bootstrap } from '../../main/bootstrap';
 import { serviceManager } from '../../main/ServiceManager';
-import { appConfig, reloadConfig } from '../../infrastructure/config/AppConfig';
-import { AniListAuthAdapter } from '../../infrastructure/adapters/AniListAuthAdapter';
+import { APP_INFO, DEFAULTS, IPC_CHANNELS } from '../../shared/constants';
+import { AppSettingsPatch, VlcSettings } from '../../shared/types';
 
-// Declare global variables for window and tray
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
+let isQuitting = false;
+let unsubscribeSnapshots: (() => void) | null = null;
 
 const isDev = !app.isPackaged;
+const ICON_PATH = path.join(__dirname, '../../../assets/icon.png');
 
-let isQuitting = false;
-
-function createWindow() {
+function createWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 900,
+    width: 920,
     height: 700,
-    show: false, // Don't show immediately
-    title: "AniList VLC Sync",
-    icon: path.join(__dirname, '../../../assets/icon.png'),
+    minWidth: 760,
+    minHeight: 580,
+    show: false,
+    title: APP_INFO.NAME,
+    icon: ICON_PATH,
     autoHideMenuBar: true,
+    backgroundColor: '#0b1120',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
@@ -31,161 +33,121 @@ function createWindow() {
   });
 
   if (isDev) {
-    mainWindow.loadURL('http://localhost:5173');
+    void mainWindow.loadURL(DEFAULTS.DEV_UI_URL);
   } else {
-    mainWindow.loadFile(path.join(__dirname, '../../../ui/dist/index.html'));
+    void mainWindow.loadFile(path.join(__dirname, '../../../ui/dist/index.html'));
   }
 
   mainWindow.on('close', (event) => {
-    // Hide instead of close to keep it in system tray
     if (!isQuitting) {
       event.preventDefault();
       mainWindow?.hide();
     }
-    return false;
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
   });
 }
 
-function createTray() {
-  // Use a default icon or a specific one if available
-  // You might want to add a real icon file in assets
-  const iconPath = path.join(__dirname, '../../../assets/icon.png');
-  // Fallback to a native image if icon is missing (this is just for safety, you should provide an icon)
-  
+function createTray(): void {
   try {
-    tray = new Tray(iconPath);
-  } catch (e) {
-    // If icon doesn't exist, electron might throw, so we fallback or ignore
-    // In production, make sure to add an icon!
-    logger.warn("Tray icon not found, please add assets/icon.png");
+    tray = new Tray(ICON_PATH);
+  } catch {
+    logger.warn('Tray icon not found at assets/icon.png');
+    return;
   }
 
-  if (tray) {
-    const contextMenu = Menu.buildFromTemplate([
-      { label: 'Open Dashboard', click: () => mainWindow?.show() },
-      { type: 'separator' },
-      { 
-        label: 'Quit', 
-        click: () => {
-          isQuitting = true;
-          app.quit();
-        } 
-      }
-    ]);
+  const contextMenu = Menu.buildFromTemplate([
+    { label: 'Open Dashboard', click: () => mainWindow?.show() },
+    { type: 'separator' },
+    {
+      label: 'Quit',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
 
-    tray.setToolTip('AniList VLC Sync');
-    tray.setContextMenu(contextMenu);
-    
-    tray.on('double-click', () => {
-      mainWindow?.show();
-    });
-  }
+  tray.setToolTip(APP_INFO.NAME);
+  tray.setContextMenu(contextMenu);
+  tray.on('double-click', () => mainWindow?.show());
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle(IPC_CHANNELS.CONFIG_GET, () => serviceManager.getSettings());
+  ipcMain.handle(
+    IPC_CHANNELS.CONFIG_UPDATE,
+    (_event, patch: AppSettingsPatch) => serviceManager.updateSettings(patch),
+  );
+
+  ipcMain.handle(IPC_CHANNELS.AUTH_START_LOGIN, () =>
+    serviceManager.startLogin(),
+  );
+  ipcMain.handle(IPC_CHANNELS.AUTH_EXCHANGE_CODE, (_event, code: string) =>
+    serviceManager.exchangeCode(code),
+  );
+  ipcMain.handle(IPC_CHANNELS.AUTH_LOGOUT, () => serviceManager.logout());
+
+  ipcMain.handle(IPC_CHANNELS.STATE_GET_SNAPSHOT, () =>
+    serviceManager.getSnapshot(),
+  );
+  ipcMain.handle(IPC_CHANNELS.SYNC_MANUAL, () => serviceManager.manualSync());
+  ipcMain.handle(IPC_CHANNELS.VLC_TEST_CONNECTION, (_event, vlc: VlcSettings) =>
+    serviceManager.testVlcConnection(vlc),
+  );
+  ipcMain.handle(IPC_CHANNELS.SERVICE_RESTART, () => serviceManager.restart());
+
+  ipcMain.on(IPC_CHANNELS.APP_QUIT, () => {
+    isQuitting = true;
+    app.quit();
+  });
 }
 
 app.whenReady().then(() => {
+  registerIpcHandlers();
   createWindow();
   createTray();
 
-  // Show window initially when app starts
-  mainWindow?.show();
-
-  // Start the background polling logic
-  bootstrap().catch(err => {
-    logger.error("Failed to bootstrap backend logic", err);
+  unsubscribeSnapshots = serviceManager.onSnapshotChange((snapshot) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.STATE_UPDATED, snapshot);
+    }
   });
+
+  mainWindow?.once('ready-to-show', () => {
+    mainWindow?.show();
+  });
+
+  void bootstrap();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();
+    } else {
+      mainWindow?.show();
     }
   });
+});
+
+app.on('before-quit', (event) => {
+  if (unsubscribeSnapshots) {
+    unsubscribeSnapshots();
+    unsubscribeSnapshots = null;
+  }
+
+  if (!isQuitting) {
+    isQuitting = true;
+    event.preventDefault();
+    void serviceManager.stop().finally(() => {
+      app.quit();
+    });
+  }
 });
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit();
   }
-});
-
-// IPC Handlers
-ipcMain.handle('get-config', () => {
-  return configStore.getConfig();
-});
-
-ipcMain.handle('update-config', async (_event, newConfig) => {
-  configStore.updateConfig(newConfig);
-  await serviceManager.restart();
-  return configStore.getConfig();
-});
-
-ipcMain.handle('get-service-status', () => {
-  return serviceManager.getStatus();
-});
-
-ipcMain.handle('restart-services', async () => {
-  await serviceManager.restart();
-  return true;
-});
-
-ipcMain.handle('logout-anilist', async () => {
-  configStore.updateConfig({ anilist: { authCode: '', accessToken: '', username: '' } });
-  await serviceManager.restart();
-  return true;
-});
-
-ipcMain.handle('get-auth-status', () => {
-  const cfg = configStore.getConfig();
-  return Boolean(cfg.anilist?.accessToken && cfg.anilist?.authCode);
-});
-
-ipcMain.handle('login-anilist', async () => {
-  reloadConfig();
-  if (!appConfig.anilist.clientId) {
-    throw new Error("AniList Client ID is missing! Please configure it in the Settings tab.");
-  }
-
-  const authService = new AniListAuthAdapter({
-    clientId: appConfig.anilist.clientId,
-    clientSecret: appConfig.anilist.clientSecret,
-    redirectUri: appConfig.anilist.redirectUri,
-    authCode: '',
-    envPath: appConfig.paths.envFile,
-  });
-  // AniListAuthAdapter uses open() internally which will open the browser.
-  await authService.openAuthUrl();
-});
-
-ipcMain.handle('generate-token', async (_event, code: string) => {
-  reloadConfig();
-  if (!appConfig.anilist.clientId) {
-    throw new Error("AniList Client ID is missing! Please configure it in the Settings tab.");
-  }
-
-  const authService = new AniListAuthAdapter({
-    clientId: appConfig.anilist.clientId,
-    clientSecret: appConfig.anilist.clientSecret,
-    redirectUri: appConfig.anilist.redirectUri,
-    authCode: code,
-    envPath: appConfig.paths.envFile,
-  });
-  
-  // Save the code to config first
-  configStore.updateConfig({ anilist: { authCode: code } });
-  
-  // Generate and save token
-  const token = await authService.generateToken();
-  if (token) {
-    logger.info("Successfully authenticated with AniList from UI.");
-    await serviceManager.restart();
-    return true;
-  }
-  return false;
-});
-
-// We need a custom mechanism to tell UI when status changes.
-// For now, we'll let StatusPollingController trigger events or we just poll from React.
-
-ipcMain.on('quit-app', () => {
-  isQuitting = true;
-  app.quit();
 });

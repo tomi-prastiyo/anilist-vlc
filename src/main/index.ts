@@ -1,5 +1,3 @@
-/**
- * Application Entry Point
- * Simply bootstraps the application
- */
-import "./bootstrap";
+import { bootstrap } from './bootstrap';
+
+void bootstrap();
