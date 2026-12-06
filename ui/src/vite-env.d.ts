@@ -1,17 +1,8 @@
 /// <reference types="vite/client" />
+import type { ElectronApi } from './shared';
 
-interface Window {
-  api: {
-    getConfig: () => Promise<any>;
-    updateConfig: (config: any) => Promise<any>;
-    loginAnilist: () => Promise<void>;
-    generateToken: (code: string) => Promise<boolean>;
-    getAuthStatus: () => Promise<boolean>;
-    getServiceStatus: () => Promise<any>;
-    restartServices: () => Promise<boolean>;
-    logoutAnilist: () => Promise<boolean>;
-    quitApp: () => void;
-    onStatusUpdate: (callback: (data: any) => void) => void;
-    removeStatusUpdateListener: () => void;
-  };
+declare global {
+  interface Window {
+    api: ElectronApi;
+  }
 }

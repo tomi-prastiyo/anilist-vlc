@@ -1,6 +1,9 @@
-import { IMediaPlayerAdapter, PlaybackStatus } from "../../domain";
-import { logger } from "../logger";
+import { IMediaPlayerAdapter } from '../../domain';
+import { ConnectionStatus, PlaybackStatus } from '../../shared/types';
 
+/**
+ * Aggregates multiple media player adapters, prioritizing active 'playing' state over 'paused'.
+ */
 export class MultiMediaPlayerAdapter implements IMediaPlayerAdapter {
   constructor(private readonly adapters: IMediaPlayerAdapter[]) {}
 
@@ -10,23 +13,29 @@ export class MultiMediaPlayerAdapter implements IMediaPlayerAdapter {
     for (const adapter of this.adapters) {
       try {
         const status = await adapter.getPlaybackStatus();
-        
         if (!status) continue;
 
-        // If we find one playing, return it immediately
-        if (status.state === "playing") {
+        if (status.state === 'playing') {
           return status;
         }
-        
-        // If we find one paused, remember it in case none are playing
-        if (status.state === "paused" && !pausedStatus) {
+
+        if (status.state === 'paused' && !pausedStatus) {
           pausedStatus = status;
         }
-      } catch (err) {
-        // Ignore errors from individual adapters
+      } catch {
+        // Individual adapter failures must not block other sources
       }
     }
 
     return pausedStatus;
+  }
+
+  getHealthStatus(): { status: ConnectionStatus; message: string } {
+    const statuses = this.adapters.map((a) => a.getHealthStatus());
+    const online = statuses.find((s) => s.status === 'online');
+    if (online) return online;
+    const warning = statuses.find((s) => s.status === 'warning');
+    if (warning) return warning;
+    return { status: 'offline', message: 'No active media source' };
   }
 }

@@ -1,9 +1,13 @@
 {
   "manifest_version": 3,
   "name": "AniList Web Sync",
-  "version": "1.1.1",
-  "description": "Syncs Bilibili and Crunchyroll anime progress to AniList VLC Sync desktop app.",
-  "permissions": ["storage"],
+  "version": "1.2.0",
+  "description": "Syncs Bilibili, Crunchyroll, anime YouTube, and custom streaming sites to AniList VLC Sync.",
+  "permissions": ["storage", "scripting"],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
   "icons": {
     "128": "icons/icon.png"
   },
@@ -17,28 +21,22 @@
     "service_worker": "background.js"
   },
   "host_permissions": [
-    "http://127.0.0.1:47392/*"
+    "http://127.0.0.1/*"
   ],
   "content_scripts": [
     {
-      "matches": [
-        "*://*.bilibili.tv/*"
-      ],
-      "js": ["content/bilibili.js"],
+      "matches": ["*://*.bilibili.tv/*"],
+      "js": ["shared/syncClient.js", "content/bilibili.js"],
       "run_at": "document_end"
     },
     {
-      "matches": [
-        "*://*.crunchyroll.com/*"
-      ],
-      "js": ["content/crunchyroll.js"],
+      "matches": ["*://*.crunchyroll.com/*"],
+      "js": ["shared/syncClient.js", "content/crunchyroll.js"],
       "run_at": "document_end"
     },
     {
-      "matches": [
-        "*://*.youtube.com/*"
-      ],
-      "js": ["content/youtube.js"],
+      "matches": ["*://*.youtube.com/*"],
+      "js": ["shared/syncClient.js", "content/youtube.js"],
       "run_at": "document_end"
     }
   ]

@@ -1,20 +1,11 @@
+import { AuthProfile } from '../entities';
+
 /**
- * Port: IAuthService
- * Defines the contract for authentication operations
+ * Port defining OAuth authentication lifecycle operations.
  */
 export interface IAuthService {
-  /**
-   * Open the authorization URL in the browser
-   */
-  openAuthUrl(): Promise<string>;
-
-  /**
-   * Prompt user for auth code and save it
-   */
-  promptAndSaveAuthCode(): Promise<void>;
-
-  /**
-   * Generate access token from auth code and save it
-   */
-  generateToken(): Promise<string | null>;
+  startLogin(): Promise<string>;
+  exchangeCode(code: string): Promise<AuthProfile>;
+  verifySession(): Promise<AuthProfile | null>;
+  logout(): void;
 }

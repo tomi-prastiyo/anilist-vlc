@@ -1,32 +1,35 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import { IPC_CHANNELS } from '../../shared/constants';
+import {
+  AppSettingsPatch,
+  AppSnapshot,
+  ElectronApi,
+  VlcSettings,
+} from '../../shared/types';
 
-// Expose protected methods that allow the renderer process to use
-// the ipcRenderer without exposing the entire object
-contextBridge.exposeInMainWorld(
-  'api', {
-    // Config Store API
-    getConfig: () => ipcRenderer.invoke('get-config'),
-    updateConfig: (config: any) => ipcRenderer.invoke('update-config', config),
-    
-    // Auth API
-    loginAnilist: () => ipcRenderer.invoke('login-anilist'),
-    generateToken: (code: string) => ipcRenderer.invoke('generate-token', code),
-    getAuthStatus: () => ipcRenderer.invoke('get-auth-status'),
-    logoutAnilist: () => ipcRenderer.invoke('logout-anilist'),
+const api: ElectronApi = {
+  getConfig: () => ipcRenderer.invoke(IPC_CHANNELS.CONFIG_GET),
+  updateConfig: (patch: AppSettingsPatch) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CONFIG_UPDATE, patch),
+  startLogin: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_START_LOGIN),
+  exchangeCode: (code: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.AUTH_EXCHANGE_CODE, code),
+  logout: () => ipcRenderer.invoke(IPC_CHANNELS.AUTH_LOGOUT),
+  getSnapshot: () => ipcRenderer.invoke(IPC_CHANNELS.STATE_GET_SNAPSHOT),
+  onStateUpdate: (callback: (snapshot: AppSnapshot) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, snapshot: AppSnapshot) => {
+      callback(snapshot);
+    };
+    ipcRenderer.on(IPC_CHANNELS.STATE_UPDATED, listener);
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.STATE_UPDATED, listener);
+    };
+  },
+  manualSync: () => ipcRenderer.invoke(IPC_CHANNELS.SYNC_MANUAL),
+  testVlcConnection: (vlc: VlcSettings) =>
+    ipcRenderer.invoke(IPC_CHANNELS.VLC_TEST_CONNECTION, vlc),
+  restartServices: () => ipcRenderer.invoke(IPC_CHANNELS.SERVICE_RESTART),
+  quitApp: () => ipcRenderer.send(IPC_CHANNELS.APP_QUIT),
+};
 
-    // Service Control
-    getServiceStatus: () => ipcRenderer.invoke('get-service-status'),
-    restartServices: () => ipcRenderer.invoke('restart-services'),
-
-    // App Control
-    quitApp: () => ipcRenderer.send('quit-app'),
-    
-    // Receive status updates from backend
-    onStatusUpdate: (callback: (data: any) => void) => {
-      ipcRenderer.on('status-update', (_event, data) => callback(data));
-    },
-    removeStatusUpdateListener: () => {
-      ipcRenderer.removeAllListeners('status-update');
-    }
-  }
-);
+contextBridge.exposeInMainWorld('api', api);

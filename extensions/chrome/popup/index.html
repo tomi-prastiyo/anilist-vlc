@@ -1,52 +1,54 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
+  <title>AniList Web Sync</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <div class="header">
-    <h3>🌐 AniList Web Sync</h3>
-    <p>Select which sites you want to track.</p>
-  </div>
-  
-  <div class="toggle-container">
-    <div class="toggle-row">
-      <div class="toggle-info">
-        <span class="title">Bilibili (bstation)</span>
-        <span class="subtitle">bilibili.tv</span>
-      </div>
-      <label class="switch">
-        <input type="checkbox" id="toggle-bilibili" checked>
-        <span class="slider round"></span>
-      </label>
+    <div class="header-top">
+      <h3>AniList Web Sync</h3>
+      <span id="desktop-status" class="status-pill offline">Checking...</span>
     </div>
-    
-    <div class="toggle-row">
-      <div class="toggle-info">
-        <span class="title">Crunchyroll</span>
-        <span class="subtitle">crunchyroll.com</span>
-      </div>
-      <label class="switch">
-        <input type="checkbox" id="toggle-crunchyroll" checked>
-        <span class="slider round"></span>
-      </label>
+    <p>Choose which streaming sites sync to your desktop app.</p>
+  </div>
+
+  <div id="site-list" class="toggle-container"></div>
+
+  <div class="section-divider">
+    <div class="section-header">
+      <span>Custom Sites</span>
+      <span class="hint">e.g. animepahe.pw</span>
     </div>
 
-    <div class="toggle-row">
+    <div class="custom-add-row">
+      <input id="custom-host-input" type="text" placeholder="Enter domain (animepahe.pw)">
+      <button id="add-custom-btn" type="button">Add</button>
+    </div>
+    <div id="custom-error" class="error-text" hidden></div>
+
+    <div id="custom-site-list" class="custom-list"></div>
+
+    <div class="toggle-row iframe-toggle">
       <div class="toggle-info">
-        <span class="title">YouTube (Muse, Ani-One)</span>
-        <span class="subtitle">youtube.com</span>
+        <span class="title">Embedded Iframe Players</span>
+        <span class="subtitle">Needed for sites like AnimePahe</span>
       </div>
       <label class="switch">
-        <input type="checkbox" id="toggle-youtube" checked>
-        <span class="slider round"></span>
+        <input id="toggle-iframe-players" type="checkbox">
+        <span class="slider"></span>
       </label>
     </div>
+  </div>
+
+  <div class="port-row">
+    <label for="desktop-port">Desktop Port</label>
+    <input id="desktop-port" type="number" min="1" max="65535" value="47392">
   </div>
 
   <div class="footer">
-    Make sure your AniList VLC Sync desktop app is running in the background!
+    Keep AniList VLC Sync running in the background.
   </div>
 
   <script src="popup.js"></script>

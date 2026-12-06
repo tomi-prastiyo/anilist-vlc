@@ -1,100 +1,113 @@
-import axios from "axios";
-import convert from "xml-js";
+import { IMediaPlayerAdapter } from '../../domain';
+import { DEFAULTS } from '../../shared/constants';
 import {
-  IMediaPlayerAdapter,
-  PlaybackStatus,
+  ConnectionStatus,
   PlaybackState,
-} from "../../domain";
-import { logger } from "../logger";
+  PlaybackStatus,
+  VlcSettings,
+  VlcTestResult,
+} from '../../shared/types';
 
-interface VlcConfig {
-  host: string;
-  port: number;
-  password: string;
+interface VlcStatusJson {
+  state?: string;
+  length?: number;
+  time?: number;
+  information?: {
+    category?: {
+      meta?: {
+        filename?: string;
+        title?: string;
+      };
+    };
+  };
 }
 
 /**
- * VLC Media Player Adapter
- * Implements IMediaPlayerAdapter for VLC HTTP interface
+ * VLC Media Player adapter using VLC's native /requests/status.json endpoint.
  */
 export class VlcPlayerAdapter implements IMediaPlayerAdapter {
-  private readonly baseUrl: string;
-  private readonly auth: { username: string; password: string };
+  private lastStatus: ConnectionStatus = 'offline';
+  private lastMessage = 'Waiting for VLC...';
 
-  constructor(config: VlcConfig) {
-    this.baseUrl = `http://${config.host}:${config.port}/requests/status.xml`;
-    this.auth = { username: "", password: config.password };
+  constructor(private readonly config: VlcSettings) {}
+
+  static async testConnection(vlc: VlcSettings): Promise<VlcTestResult> {
+    const adapter = new VlcPlayerAdapter(vlc);
+    await adapter.fetchJson();
+    const health = adapter.getHealthStatus();
+    return {
+      ok: health.status === 'online',
+      status: health.status,
+      message: health.message,
+    };
+  }
+
+  getHealthStatus(): { status: ConnectionStatus; message: string } {
+    return {
+      status: this.lastStatus,
+      message: this.lastMessage,
+    };
   }
 
   async getPlaybackStatus(): Promise<PlaybackStatus | null> {
-    try {
-      const xmlString = await this.fetchStatusXml();
-      if (!xmlString) return null;
+    const data = await this.fetchJson();
+    if (!data) return null;
 
-      return this.parseStatusXml(xmlString);
-    } catch (error) {
-      // Don't log here, fetchStatusXml already logs it
+    const rawTitle =
+      data.information?.category?.meta?.filename ||
+      data.information?.category?.meta?.title ||
+      '';
+
+    const state = this.normalizeState(data.state);
+    if (!rawTitle || state === 'stopped') {
       return null;
     }
-  }
-
-  private async fetchStatusXml(): Promise<string | null> {
-    try {
-      const response = await axios.get(this.baseUrl, { auth: this.auth });
-      return response.data;
-    } catch (error: any) {
-      if (error.code === 'ECONNREFUSED') {
-        logger.debug("VLC is not running or unreachable (Connection Refused).");
-      } else {
-        logger.warn("Error fetching VLC XML: " + error.message);
-      }
-      return null;
-    }
-  }
-
-  private parseStatusXml(xmlString: string): PlaybackStatus {
-    const options = {
-      compact: true,
-      spaces: 4,
-      trim: true,
-      ignoreDeclaration: true,
-      ignoreInstruction: true,
-      ignoreComment: true,
-      ignoreCdata: true,
-      ignoreDoctype: true,
-    };
-
-    const xmlObject = JSON.parse(convert.xml2json(xmlString, options)).root;
 
     return {
-      title: this.extractTitle(xmlObject),
-      length: Number(xmlObject.length._text),
-      time: Number(xmlObject.time._text),
-      state: xmlObject.state._text as PlaybackState,
+      source: 'vlc',
+      rawTitle,
+      length: Number(data.length) || 0,
+      time: Number(data.time) || 0,
+      state,
     };
   }
 
-  private extractTitle(xmlObject: any): string {
-    const metaData = xmlObject.information?.category?.[0];
-    if (!metaData?.info) return "";
-
-    // Single info element
-    if (metaData.info.length === undefined) {
-      return metaData.info._text || "";
-    }
-
-    // Multiple info elements - find filename or title
-    const attributes: string[] = metaData.info.map(
-      (el: any) => el._attributes?.name,
+  private async fetchJson(): Promise<VlcStatusJson | null> {
+    const url = `http://${this.config.host}:${this.config.port}/requests/status.json`;
+    const token = Buffer.from(`:${this.config.password || ''}`).toString(
+      'base64',
     );
-    const values: string[] = metaData.info.map((el: any) => el._text);
 
-    const filenameIndex = attributes.indexOf("filename");
-    if (filenameIndex !== -1) return values[filenameIndex];
+    try {
+      const response = await fetch(url, {
+        headers: { Authorization: `Basic ${token}` },
+        signal: AbortSignal.timeout(DEFAULTS.VLC_TIMEOUT_MS),
+      });
 
-    const titleIndex = attributes.indexOf("title");
-    if (titleIndex !== -1) return values[titleIndex];
+      if (response.status === 401) {
+        this.lastStatus = 'warning';
+        this.lastMessage = 'Authentication failed — check VLC HTTP password';
+        return null;
+      }
 
-    return "";
+      if (!response.ok) {
+        this.lastStatus = 'warning';
+        this.lastMessage = `VLC responded with HTTP ${response.status}`;
+        return null;
+      }
+
+      this.lastStatus = 'online';
+      this.lastMessage = `Connected (${this.config.host}:${this.config.port})`;
+      return (await response.json()) as VlcStatusJson;
+    } catch {
+      this.lastStatus = 'offline';
+      this.lastMessage = 'VLC not running or Web HTTP interface disabled';
+      return null;
+    }
+  }
+
+  private normalizeState(state?: string): PlaybackState {
+    if (state === 'playing' || state === 'paused') return state;
+    return 'stopped';
   }
 }

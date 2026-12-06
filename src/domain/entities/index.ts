@@ -1,8 +1,13 @@
-/**
- * Domain Entities - Core business objects
- * These are framework-agnostic and represent the core data structures
- */
-export * from "./Media";
-export * from "./PlaybackStatus";
-export * from "./User";
-export * from "./DiscordActivity";
+export type {
+  MediaInfo,
+  MediaListStatus,
+  AnimeReleaseStatus,
+  UserMediaListEntry,
+  PlaybackState,
+  PlaybackSource,
+  PlaybackStatus,
+  ParsedTitle,
+  AuthProfile,
+  SyncProgressResult,
+} from '../../shared/types';
+export type { DiscordActivity } from './DiscordActivity';
