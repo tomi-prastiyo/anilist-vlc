@@ -319,10 +319,18 @@ test('Chrome extension manifest.json is valid and all referenced files exist', (
   );
 
   assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.content_scripts.length, 3);
+  assert.ok(manifest.permissions.includes('scripting'));
+  assert.ok(Array.isArray(manifest.optional_host_permissions));
   assert.ok(fs.existsSync(path.join(extDir, manifest.background.service_worker)));
   assert.ok(fs.existsSync(path.join(extDir, manifest.action.default_popup)));
+  assert.ok(fs.existsSync(path.join(extDir, 'content/customSite.js')));
+  assert.ok(fs.existsSync(path.join(extDir, 'content/iframePlayer.js')));
 
   for (const cs of manifest.content_scripts) {
+    for (const pattern of cs.matches) {
+      assert.equal(/\.\*\//.test(pattern), false, `Illegal TLD wildcard in ${pattern}`);
+    }
     for (const file of cs.js) {
       assert.ok(
         fs.existsSync(path.join(extDir, file)),
@@ -330,6 +338,161 @@ test('Chrome extension manifest.json is valid and all referenced files exist', (
       );
     }
   }
+});
+
+test('MediaResolverService resolves Food Wars TV over OVA and expands S2 Part 2', async () => {
+  const foodWarsTv = {
+    id: 20923,
+    title: 'Shokugeki no Souma',
+    englishTitle: 'Food Wars!',
+    format: 'TV',
+    episodes: 24,
+    siteUrl: 'https://anilist.co/anime/20923',
+  };
+
+  const foodWarsOva = {
+    id: 21691,
+    title: 'Shokugeki no Souma OVA',
+    englishTitle: 'Food Wars! Shokugeki no Soma OVA',
+    format: 'OVA',
+    episodes: 2,
+    siteUrl: 'https://anilist.co/anime/21691',
+  };
+
+  const yozakuraS2 = {
+    id: 182578,
+    title: 'Yozakura-san Chi no Daisakusen 2nd Season',
+    englishTitle: 'Mission: Yozakura Family Season 2',
+    format: 'TV',
+    episodes: 12,
+    siteUrl: 'https://anilist.co/anime/182578',
+  };
+
+  const yozakuraS2P2 = {
+    id: 213657,
+    title: 'Yozakura-san Chi no Daisakusen 2nd Season Part 2',
+    englishTitle: 'Mission: Yozakura Family Season 2 Part 2',
+    format: 'TV',
+    episodes: undefined,
+    siteUrl: 'https://anilist.co/anime/213657',
+  };
+
+  // 1. User has Food Wars TV (COMPLETED) and OVA (COMPLETED) -> watching Ep 22 picks TV (0 search calls)
+  let searchCalls = 0;
+  const listClient = {
+    setAccessToken() {},
+    async getViewer() {
+      return { userId: 1, username: 'tester' };
+    },
+    async getUserAnimeList() {
+      return [
+        { mediaId: 20923, progress: 24, status: 'COMPLETED', media: foodWarsTv },
+        { mediaId: 21691, progress: 2, status: 'COMPLETED', media: foodWarsOva },
+      ];
+    },
+    async searchAnime() {
+      searchCalls++;
+      return [];
+    },
+    async saveProgress() {
+      return { mediaId: 0, progress: 0, status: 'CURRENT' };
+    },
+  };
+
+  const listResolver = new MediaResolverService(listClient);
+  const fromList = await listResolver.resolve('Food Wars! Shokugeki no Soma', 'tester', 22);
+  assert.equal(fromList?.media.id, 20923);
+  assert.equal(fromList?.listEntry?.status, 'COMPLETED');
+  assert.equal(searchCalls, 0);
+
+  // 2. User NOT logged in -> full query returns OVA (2 eps), fallback sub-title search returns TV (24 eps)
+  const searchClient = {
+    setAccessToken() {},
+    async getViewer() {
+      return { userId: 1, username: 'tester' };
+    },
+    async getUserAnimeList() {
+      return [];
+    },
+    async searchAnime(query) {
+      if (query === 'Food Wars! Shokugeki no Soma') return [foodWarsOva];
+      if (query === 'Food Wars') return [foodWarsTv, foodWarsOva];
+      if (query.includes('S2')) return [];
+      if (query === 'Yozakura-san Chi no Daisakusen Season 2') {
+        return [yozakuraS2, yozakuraS2P2];
+      }
+      return [];
+    },
+    async saveProgress() {
+      return { mediaId: 0, progress: 0, status: 'CURRENT' };
+    },
+  };
+
+  const searchResolver = new MediaResolverService(searchClient);
+  const resolvedFoodWars = await searchResolver.resolve('Food Wars! Shokugeki no Soma', undefined, 22);
+  assert.equal(resolvedFoodWars?.media.id, 20923);
+
+  const resolvedYozakura = await searchResolver.resolve('Yozakura-san Chi no Daisakusen S2 Part 2', undefined, 2);
+  assert.equal(resolvedYozakura?.media.id, 213657);
+});
+
+test('SyncProgressUseCase protects COMPLETED status and rejects out-of-bounds episodes', async () => {
+  let saved = 0;
+  const fakeClient = {
+    setAccessToken() {},
+    async getViewer() {
+      return { userId: 1, username: 'tester' };
+    },
+    async getUserAnimeList() {
+      return [];
+    },
+    async searchAnime() {
+      return [];
+    },
+    async saveProgress() {
+      saved++;
+      return { mediaId: 0, progress: 0, status: 'CURRENT' };
+    },
+  };
+
+  const resolver = new MediaResolverService(fakeClient);
+  const useCase = new SyncProgressUseCase(fakeClient, resolver);
+
+  const tvMedia = {
+    id: 20923,
+    title: 'Shokugeki no Souma',
+    format: 'TV',
+    episodes: 24,
+    siteUrl: 'https://anilist.co/anime/20923',
+  };
+
+  // Rewatching COMPLETED anime must not revert to CURRENT
+  const completedResult = await useCase.execute({
+    media: tvMedia,
+    episode: 22,
+    usernameOrId: 1,
+    listEntry: { mediaId: 20923, progress: 24, status: 'COMPLETED', media: tvMedia },
+  });
+  assert.equal(completedResult.synced, false);
+  assert.equal(completedResult.skipped, true);
+  assert.equal(completedResult.status, 'COMPLETED');
+
+  // Out-of-bounds episode (e.g. ep 22 on 2-ep OVA) must be rejected
+  const ovaMedia = {
+    id: 21691,
+    title: 'Shokugeki no Souma OVA',
+    format: 'OVA',
+    episodes: 2,
+    siteUrl: 'https://anilist.co/anime/21691',
+  };
+  const oobResult = await useCase.execute({
+    media: ovaMedia,
+    episode: 22,
+    usernameOrId: 1,
+  });
+  assert.equal(oobResult.synced, false);
+  assert.equal(oobResult.skipped, true);
+  assert.equal(saved, 0);
 });
 
 test('WebMediaPlayerAdapter accepts dynamic custom sources and shuts down cleanly', async () => {

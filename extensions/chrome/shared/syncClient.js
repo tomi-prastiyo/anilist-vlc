@@ -2,12 +2,13 @@
  * Shared playback telemetry client for AniList Web Sync content scripts.
  */
 (() => {
+  if (window.AniListWebSync) return;
+
   const HEARTBEAT_MS = 5000;
 
-  function sendSyncData(payload) {
+  function sendMessage(type, data) {
     try {
-      chrome.runtime.sendMessage({ type: 'SYNC_DATA', data: payload }, () => {
-        // Consume lastError to prevent unchecked runtime.lastError warnings
+      chrome.runtime.sendMessage({ type, data }, () => {
         void chrome.runtime.lastError;
       });
     } catch {
@@ -15,10 +16,20 @@
     }
   }
 
+  function bindVideoEvents(video, shouldSend, onEvent) {
+    if (video.__aniListBound) return;
+    video.__aniListBound = true;
+    const handler = () => {
+      if (shouldSend()) onEvent(video);
+    };
+    video.addEventListener('play', handler);
+    video.addEventListener('pause', handler);
+    video.addEventListener('seeked', handler);
+  }
+
   function startTracker({ siteKey, source, extract }) {
     const storageKey = `enable_${siteKey}`;
     let enabled = true;
-    let boundVideo = null;
 
     try {
       chrome.storage?.local.get([storageKey], (result) => {
@@ -34,25 +45,6 @@
       enabled = true;
     }
 
-    function tick() {
-      if (!enabled) return;
-
-      const video = document.querySelector('video');
-      if (!video) return;
-
-      if (video !== boundVideo) {
-        boundVideo = video;
-        const onEvent = () => {
-          if (enabled) emitFromVideo(video);
-        };
-        video.addEventListener('play', onEvent);
-        video.addEventListener('pause', onEvent);
-        video.addEventListener('seeked', onEvent);
-      }
-
-      emitFromVideo(video);
-    }
-
     function emitFromVideo(video) {
       const length = Math.floor(video.duration || 0);
       if (length <= 0) return;
@@ -60,7 +52,7 @@
       const extracted = extract(video);
       if (!extracted || !extracted.title) return;
 
-      sendSyncData({
+      sendMessage('SYNC_DATA', {
         source,
         title: extracted.title,
         episode: extracted.episode || '',
@@ -70,8 +62,73 @@
       });
     }
 
-    setInterval(tick, HEARTBEAT_MS);
+    setInterval(() => {
+      if (!enabled) return;
+      const video = document.querySelector('video');
+      if (!video) return;
+
+      bindVideoEvents(video, () => enabled, emitFromVideo);
+      emitFromVideo(video);
+    }, HEARTBEAT_MS);
   }
 
-  window.AniListWebSync = { startTracker };
+  function startMetaTracker({ source, extract, isEnabled }) {
+    let lastSignature = '';
+
+    function emitMeta() {
+      if (isEnabled && !isEnabled()) return;
+      const extracted = extract();
+      if (!extracted || !extracted.title) return;
+
+      const payload = {
+        source: extracted.source || source,
+        title: extracted.title,
+        episode: extracted.episode || '',
+        url: window.location.href,
+      };
+
+      const sig = `${payload.source}|${payload.title}|${payload.episode}|${payload.url}`;
+      lastSignature = sig;
+      sendMessage('TAB_META', payload);
+    }
+
+    emitMeta();
+    setInterval(() => {
+      if (isEnabled && !isEnabled()) return;
+      const extracted = extract();
+      if (!extracted || !extracted.title) return;
+      const sig = `${extracted.source || source}|${extracted.title}|${extracted.episode || ''}|${window.location.href}`;
+      if (sig !== lastSignature || sig) {
+        emitMeta();
+      }
+    }, HEARTBEAT_MS);
+  }
+
+  function startFramePlayerTracker() {
+    if (window.top === window.self) return;
+
+    function emitPlayback(video) {
+      const length = Math.floor(video.duration || 0);
+      if (length <= 0) return;
+
+      sendMessage('FRAME_PLAYBACK', {
+        length,
+        time: Math.floor(video.currentTime || 0),
+        state: video.paused ? 'paused' : 'playing',
+      });
+    }
+
+    setInterval(() => {
+      const video = document.querySelector('video');
+      if (!video) return;
+      bindVideoEvents(video, () => true, emitPlayback);
+      emitPlayback(video);
+    }, HEARTBEAT_MS);
+  }
+
+  window.AniListWebSync = {
+    startTracker,
+    startMetaTracker,
+    startFramePlayerTracker,
+  };
 })();

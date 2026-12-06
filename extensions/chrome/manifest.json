@@ -2,8 +2,12 @@
   "manifest_version": 3,
   "name": "AniList Web Sync",
   "version": "1.2.0",
-  "description": "Syncs Bilibili, Crunchyroll, and anime YouTube playback to the AniList VLC Sync desktop app.",
-  "permissions": ["storage"],
+  "description": "Syncs Bilibili, Crunchyroll, anime YouTube, and custom streaming sites to AniList VLC Sync.",
+  "permissions": ["storage", "scripting"],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
   "icons": {
     "128": "icons/icon.png"
   },

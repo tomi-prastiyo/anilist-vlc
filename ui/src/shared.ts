@@ -15,6 +15,7 @@ export type {
   ConnectionStatus,
   DiscordSettings,
   ElectronApi,
+  MediaFormat,
   MediaInfo,
   MediaListStatus,
   NowPlayingState,

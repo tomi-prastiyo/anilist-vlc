@@ -6,17 +6,23 @@ window.AniListWebSync.startTracker({
   source: 'bilibili',
   extract() {
     const fullTitle = document.title || '';
-    const epMatch = fullTitle.match(/Episode\s+(\d+)/i);
+    const epMatch = fullTitle.match(/\b(?:Episode|Eps?\.?)\s+(\d+)/i);
 
     let title = fullTitle;
     let episode = '';
     if (epMatch) {
       episode = epMatch[1];
-      title = fullTitle.split(/Episode\s+\d+/i)[0].replace(/^Watch\s+/i, '').trim();
+      title = fullTitle.slice(0, epMatch.index);
     }
 
+    title = title
+      .replace(/^(?:Watch|Tonton|Nonton)\s+/i, '')
+      .replace(/[-|]\s*Bilibili.*$/i, '')
+      .replace(/[-|:\s]+$/, '')
+      .trim();
+
     return {
-      title: title.replace(/[-|]\s*Bilibili.*$/i, '').trim(),
+      title,
       episode,
     };
   },

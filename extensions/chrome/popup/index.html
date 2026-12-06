@@ -16,6 +16,32 @@
 
   <div id="site-list" class="toggle-container"></div>
 
+  <div class="section-divider">
+    <div class="section-header">
+      <span>Custom Sites</span>
+      <span class="hint">e.g. animepahe.pw</span>
+    </div>
+
+    <div class="custom-add-row">
+      <input id="custom-host-input" type="text" placeholder="Enter domain (animepahe.pw)">
+      <button id="add-custom-btn" type="button">Add</button>
+    </div>
+    <div id="custom-error" class="error-text" hidden></div>
+
+    <div id="custom-site-list" class="custom-list"></div>
+
+    <div class="toggle-row iframe-toggle">
+      <div class="toggle-info">
+        <span class="title">Embedded Iframe Players</span>
+        <span class="subtitle">Needed for sites like AnimePahe</span>
+      </div>
+      <label class="switch">
+        <input id="toggle-iframe-players" type="checkbox">
+        <span class="slider"></span>
+      </label>
+    </div>
+  </div>
+
   <div class="port-row">
     <label for="desktop-port">Desktop Port</label>
     <input id="desktop-port" type="number" min="1" max="65535" value="47392">

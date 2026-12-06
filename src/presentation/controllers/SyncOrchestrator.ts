@@ -111,6 +111,7 @@ export class SyncOrchestrator {
       (await this.deps.mediaResolver.resolve(
         this.currentParsedTitle,
         profile.userId || profile.username,
+        this.currentEpisodeNum,
       ));
 
     if (!resolved) {
@@ -177,6 +178,7 @@ export class SyncOrchestrator {
             .resolve(
               parsed.title,
               profile ? profile.userId || profile.username : undefined,
+              parsed.episode,
             )
             .catch((err) => {
               logger.warn(

@@ -6,6 +6,7 @@ import {
 import {
   AnimeReleaseStatus,
   AuthProfile,
+  MediaFormat,
   MediaInfo,
   MediaListStatus,
   UserMediaListEntry,
@@ -20,6 +21,7 @@ const MEDIA_FIELDS = `
   synonyms
   coverImage { large }
   episodes
+  format
   genres
   averageScore
   status
@@ -33,6 +35,7 @@ interface RawMedia {
   synonyms?: string[] | null;
   coverImage?: { large?: string | null } | null;
   episodes?: number | null;
+  format?: string | null;
   genres?: string[] | null;
   averageScore?: number | null;
   status?: string | null;
@@ -53,6 +56,7 @@ function mapMedia(raw: RawMedia): MediaInfo {
     synonyms: raw.synonyms ?? undefined,
     coverImage: raw.coverImage?.large ?? undefined,
     episodes: raw.episodes ?? undefined,
+    format: (raw.format as MediaFormat) ?? undefined,
     genres: raw.genres ?? undefined,
     averageScore: raw.averageScore ?? undefined,
     status: (raw.status as AnimeReleaseStatus) ?? undefined,
@@ -174,67 +178,79 @@ export class AniListClient implements IAnimeClient {
     const isId = typeof usernameOrId === 'number';
     const graphql = isId
       ? `
-        query ($page: Int, $perPage: Int, $userId: Int) {
-          Page(page: $page, perPage: $perPage) {
-            pageInfo { hasNextPage }
-            mediaList(userId: $userId, status_in: [CURRENT, PLANNING, REPEATING], type: ANIME, sort: UPDATED_TIME_DESC) {
-              mediaId
-              progress
-              status
-              media { ${MEDIA_FIELDS} }
+        query ($userId: Int) {
+          MediaListCollection(userId: $userId, type: ANIME) {
+            lists {
+              entries {
+                mediaId
+                progress
+                status
+                media { ${MEDIA_FIELDS} }
+              }
             }
           }
         }
       `
       : `
-        query ($page: Int, $perPage: Int, $userName: String) {
-          Page(page: $page, perPage: $perPage) {
-            pageInfo { hasNextPage }
-            mediaList(userName: $userName, status_in: [CURRENT, PLANNING, REPEATING], type: ANIME, sort: UPDATED_TIME_DESC) {
-              mediaId
-              progress
-              status
-              media { ${MEDIA_FIELDS} }
+        query ($userName: String) {
+          MediaListCollection(userName: $userName, type: ANIME) {
+            lists {
+              entries {
+                mediaId
+                progress
+                status
+                media { ${MEDIA_FIELDS} }
+              }
             }
           }
         }
       `;
 
-    const allEntries: UserMediaListEntry[] = [];
-    let page = 1;
-    let hasNextPage = true;
+    const variables = isId
+      ? { userId: usernameOrId }
+      : { userName: usernameOrId };
 
-    while (hasNextPage) {
-      const variables = isId
-        ? { page, perPage: 50, userId: usernameOrId }
-        : { page, perPage: 50, userName: usernameOrId };
-
-      const data = await this.query<{
-        Page: {
-          pageInfo: { hasNextPage: boolean };
-          mediaList: Array<{
+    const data = await this.query<{
+      MediaListCollection: {
+        lists: Array<{
+          entries: Array<{
             mediaId: number;
             progress: number;
             status: MediaListStatus;
             media: RawMedia;
           }>;
-        };
-      }>(graphql, variables);
+        }>;
+      };
+    }>(graphql, variables);
 
-      for (const item of data.Page.mediaList) {
-        allEntries.push({
-          mediaId: item.mediaId,
-          progress: item.progress,
-          status: item.status,
-          media: mapMedia(item.media),
-        });
+    const statusPriority: Record<MediaListStatus, number> = {
+      CURRENT: 6,
+      REPEATING: 5,
+      PLANNING: 4,
+      PAUSED: 3,
+      COMPLETED: 2,
+      DROPPED: 1,
+    };
+
+    const byMediaId = new Map<number, UserMediaListEntry>();
+    for (const list of data.MediaListCollection?.lists ?? []) {
+      for (const item of list.entries ?? []) {
+        const existing = byMediaId.get(item.mediaId);
+        if (
+          !existing ||
+          statusPriority[item.status] > statusPriority[existing.status]
+        ) {
+          byMediaId.set(item.mediaId, {
+            mediaId: item.mediaId,
+            progress: item.progress,
+            status: item.status,
+            media: mapMedia(item.media),
+          });
+        }
       }
-
-      hasNextPage = data.Page.pageInfo.hasNextPage;
-      page++;
     }
 
-    return allEntries;
+    return Array.from(byMediaId.values());
   }
 
   async searchAnime(queryText: string): Promise<MediaInfo[]> {

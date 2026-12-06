@@ -12,6 +12,15 @@ export type MediaListStatus =
   | 'PAUSED'
   | 'REPEATING';
 
+export type MediaFormat =
+  | 'TV'
+  | 'TV_SHORT'
+  | 'MOVIE'
+  | 'SPECIAL'
+  | 'OVA'
+  | 'ONA'
+  | 'MUSIC';
+
 export type AnimeReleaseStatus =
   | 'RELEASING'
   | 'FINISHED'
@@ -55,6 +64,7 @@ export interface MediaInfo {
   synonyms?: string[];
   coverImage?: string;
   episodes?: number;
+  format?: MediaFormat;
   genres?: string[];
   averageScore?: number;
   season?: string;

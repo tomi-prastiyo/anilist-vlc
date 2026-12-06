@@ -46,6 +46,31 @@ export class SyncProgressUseCase {
       existing = userList.find((entry) => entry.mediaId === media.id);
     }
 
+    if (media.episodes && episode > media.episodes) {
+      return {
+        synced: false,
+        skipped: true,
+        reason: `Episode ${episode} exceeds total episodes (${media.episodes}) for "${media.title}".`,
+        mediaId: media.id,
+        title: media.title,
+        episode,
+        status: existing?.status ?? 'CURRENT',
+      };
+    }
+
+    if (!force && existing?.status === 'COMPLETED') {
+      return {
+        synced: false,
+        skipped: true,
+        reason:
+          'Already marked as Completed on AniList (set status to Repeating to re-track).',
+        mediaId: media.id,
+        title: media.title,
+        episode,
+        status: 'COMPLETED',
+      };
+    }
+
     if (
       !force &&
       existing &&
