@@ -7,6 +7,7 @@ import {
   LogOut,
   MessageSquare,
   MonitorPlay,
+  RefreshCw,
 } from 'lucide-react';
 import type { AppSnapshot } from '../../shared';
 import { AlertBanner } from '../../components/ui/AlertBanner';
@@ -36,10 +37,32 @@ export function DashboardView({
   onLogout,
 }: DashboardViewProps) {
   const [syncing, setSyncing] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
   const [feedback, setFeedback] = useState<{
     tone: 'success' | 'error' | 'info';
     message: string;
   } | null>(null);
+
+  const handleReconnect = async () => {
+    if (!window.api) return;
+    setReconnecting(true);
+    setFeedback(null);
+    try {
+      await window.api.restartServices();
+      setFeedback({
+        tone: 'success',
+        message: 'Background services restarted.',
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        message:
+          err instanceof Error ? err.message : 'Failed to restart services.',
+      });
+    } finally {
+      setReconnecting(false);
+    }
+  };
 
   const handleManualSync = async () => {
     if (!window.api) return;
@@ -101,6 +124,17 @@ export function DashboardView({
         title="Integrations"
         subtitle="Live health of connected players and services"
         icon={<Activity size={18} />}
+        action={
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={reconnecting}
+            icon={<RefreshCw size={14} />}
+            onClick={handleReconnect}
+          >
+            Reconnect
+          </Button>
+        }
       >
         <div className="stack-sm">
           <ServiceStatusCard

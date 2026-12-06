@@ -9,6 +9,7 @@ import { AppSettingsPatch, VlcSettings } from '../../shared/types';
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
+let isCleanedUp = false;
 let unsubscribeSnapshots: (() => void) | null = null;
 
 const isDev = !app.isPackaged;
@@ -29,6 +30,7 @@ function createWindow(): void {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: false,
     },
   });
 
@@ -105,49 +107,66 @@ function registerIpcHandlers(): void {
   });
 }
 
-app.whenReady().then(() => {
-  registerIpcHandlers();
-  createWindow();
-  createTray();
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
-  unsubscribeSnapshots = serviceManager.onSnapshotChange((snapshot) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send(IPC_CHANNELS.STATE_UPDATED, snapshot);
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) {
+      mainWindow.restore();
     }
+    mainWindow.show();
+    mainWindow.focus();
   });
 
-  mainWindow?.once('ready-to-show', () => {
-    mainWindow?.show();
-  });
+  app.whenReady().then(() => {
+    registerIpcHandlers();
+    createWindow();
+    createTray();
 
-  void bootstrap();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-    } else {
-      mainWindow?.show();
-    }
-  });
-});
-
-app.on('before-quit', (event) => {
-  if (unsubscribeSnapshots) {
-    unsubscribeSnapshots();
-    unsubscribeSnapshots = null;
-  }
-
-  if (!isQuitting) {
-    isQuitting = true;
-    event.preventDefault();
-    void serviceManager.stop().finally(() => {
-      app.quit();
+    unsubscribeSnapshots = serviceManager.onSnapshotChange((snapshot) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC_CHANNELS.STATE_UPDATED, snapshot);
+      }
     });
-  }
-});
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
-});
+    mainWindow?.once('ready-to-show', () => {
+      mainWindow?.show();
+    });
+
+    void bootstrap();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow();
+      } else {
+        mainWindow?.show();
+      }
+    });
+  });
+
+  app.on('before-quit', (event) => {
+    isQuitting = true;
+
+    if (unsubscribeSnapshots) {
+      unsubscribeSnapshots();
+      unsubscribeSnapshots = null;
+    }
+
+    if (!isCleanedUp) {
+      isCleanedUp = true;
+      event.preventDefault();
+      void serviceManager.stop().finally(() => {
+        app.quit();
+      });
+    }
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
+}

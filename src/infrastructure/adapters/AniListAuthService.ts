@@ -99,7 +99,7 @@ export class AniListAuthService implements IAuthService {
     const { anilist } = this.configStore.getSettings();
     if (!anilist.accessToken) return null;
 
-    if (anilist.userId && anilist.username) {
+    if (anilist.userId && anilist.username && anilist.avatarUrl) {
       return {
         userId: anilist.userId,
         username: anilist.username,

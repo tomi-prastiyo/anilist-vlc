@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { LayoutDashboard, LogOut, MonitorPlay, Settings } from 'lucide-react';
 import { useAppSnapshot } from './hooks/useAppSnapshot';
+import { AlertBanner } from './components/ui/AlertBanner';
 import { Button } from './components/ui/Button';
 import { LoginView } from './features/auth/LoginView';
 import { DashboardView } from './features/dashboard/DashboardView';
@@ -15,6 +16,7 @@ export function App() {
 
   const isAuthenticated = Boolean(snapshot?.health.anilist.authenticated);
   const profile = snapshot?.health.anilist.profile;
+  const bridgeMissing = typeof window !== 'undefined' && !window.api;
 
   const effectiveView: ActiveView =
     !loading && !isAuthenticated && !skippedLogin && view === 'dashboard'
@@ -63,7 +65,10 @@ export function App() {
             <button
               type="button"
               className={`nav-tab ${effectiveView === 'dashboard' ? 'active' : ''}`}
-              onClick={() => setView('dashboard')}
+              onClick={() => {
+                setSkippedLogin(true);
+                setView('dashboard');
+              }}
             >
               <LayoutDashboard size={15} />
               Dashboard
@@ -91,6 +96,12 @@ export function App() {
       </header>
 
       <main className="app-main">
+        {bridgeMissing && (
+          <AlertBanner
+            tone="warning"
+            message="Desktop IPC bridge not detected. Please launch the application via Electron."
+          />
+        )}
         {effectiveView === 'login' ? (
           <LoginView
             onAuthenticated={handleAuthenticated}

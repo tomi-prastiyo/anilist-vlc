@@ -55,7 +55,9 @@ export class SyncOrchestrator {
 
   async start(pollIntervalMs: number): Promise<void> {
     this.stop();
-    await this.deps.presenceService.connect();
+    void this.deps.presenceService.connect().then(() => {
+      this.emitIfChanged(false);
+    });
     await this.tick();
     this.timer = setInterval(() => {
       void this.tick();

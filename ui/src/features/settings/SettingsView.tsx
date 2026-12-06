@@ -15,6 +15,7 @@ export function SettingsView() {
     testingVlc,
     vlcTestResult,
     saveMessage,
+    saveError,
     setField,
     saveSettings,
     testVlcConnection,
@@ -23,6 +24,7 @@ export function SettingsView() {
   return (
     <div className="stack-md">
       {saveMessage && <AlertBanner tone="success" message={saveMessage} />}
+      {saveError && <AlertBanner tone="error" message={saveError} />}
 
       <Card
         title="VLC Media Player"

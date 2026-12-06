@@ -66,11 +66,18 @@ export function useSettings() {
   const [testingVlc, setTestingVlc] = useState(false);
   const [vlcTestResult, setVlcTestResult] = useState<VlcTestResult | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!window.api) return;
-    const cfg = await window.api.getConfig();
-    setForm(toFormState(cfg));
+    try {
+      const cfg = await window.api.getConfig();
+      setForm(toFormState(cfg));
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : 'Failed to load settings.',
+      );
+    }
   }, []);
 
   useEffect(() => {
@@ -87,6 +94,7 @@ export function useSettings() {
         return next;
       });
       setSaveMessage(null);
+      setSaveError(null);
     },
     [],
   );
@@ -124,6 +132,7 @@ export function useSettings() {
 
     setSaving(true);
     setSaveMessage(null);
+    setSaveError(null);
     try {
       const patch: AppSettingsPatch = {
         vlc: {
@@ -153,6 +162,11 @@ export function useSettings() {
       setForm(toFormState(updated));
       setSaveMessage('Settings saved and services restarted.');
       return true;
+    } catch (err) {
+      setSaveError(
+        err instanceof Error ? err.message : 'Failed to save settings.',
+      );
+      return false;
     } finally {
       setSaving(false);
     }
@@ -175,6 +189,15 @@ export function useSettings() {
         password: form.vlcPassword,
       });
       setVlcTestResult(result);
+    } catch (err) {
+      setVlcTestResult({
+        ok: false,
+        status: 'offline',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Failed to test VLC connection.',
+      });
     } finally {
       setTestingVlc(false);
     }
@@ -187,6 +210,7 @@ export function useSettings() {
     testingVlc,
     vlcTestResult,
     saveMessage,
+    saveError,
     setField,
     saveSettings,
     testVlcConnection,

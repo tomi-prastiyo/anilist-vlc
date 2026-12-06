@@ -86,8 +86,17 @@ export class ServiceManager {
     logger.info('[ServiceManager] Starting backend services...');
 
     this.aniListClient.setAccessToken(settings.anilist.accessToken);
-    if (settings.anilist.accessToken && !settings.anilist.username) {
-      await this.authService.verifySession();
+    if (
+      settings.anilist.accessToken &&
+      (!settings.anilist.username ||
+        !settings.anilist.userId ||
+        !settings.anilist.avatarUrl)
+    ) {
+      void this.authService.verifySession().then((profile) => {
+        if (profile) {
+          this.orchestrator?.notifyHealthChanged();
+        }
+      });
     }
 
     const latestSettings = this.store.getSettings();
@@ -106,6 +115,7 @@ export class ServiceManager {
     this.discordAdapter = new DiscordPresenceAdapter(
       latestSettings.discord.clientId,
       latestSettings.discord.enabled,
+      () => this.orchestrator?.notifyHealthChanged(),
     );
 
     this.orchestrator = new SyncOrchestrator({

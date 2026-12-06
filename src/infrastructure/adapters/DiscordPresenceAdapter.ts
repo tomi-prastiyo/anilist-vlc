@@ -21,6 +21,7 @@ export class DiscordPresenceAdapter implements IPresenceService {
   constructor(
     private readonly clientId: string,
     private readonly enabled: boolean = true,
+    private readonly onStatusChange?: () => void,
   ) {}
 
   async connect(): Promise<void> {
@@ -53,6 +54,7 @@ export class DiscordPresenceAdapter implements IPresenceService {
     this.isConnecting = false;
     this.hasActivePresence = false;
     this.lastSentActivity = null;
+    this.onStatusChange?.();
   }
 
   async setActivity(activity: DiscordActivity): Promise<void> {
@@ -145,6 +147,7 @@ export class DiscordPresenceAdapter implements IPresenceService {
       this.reconnectDelayMs = DEFAULTS.DISCORD_RECONNECT_BASE_MS;
       this.clearReconnectTimer();
       logger.info(`[DiscordRPC] Connected as ${client.user?.username}`);
+      this.onStatusChange?.();
     });
 
     client.on('disconnected', () => {
@@ -152,6 +155,7 @@ export class DiscordPresenceAdapter implements IPresenceService {
       this.hasActivePresence = false;
       this.lastSentActivity = null;
       logger.warn('[DiscordRPC] Disconnected');
+      this.onStatusChange?.();
       this.scheduleReconnect();
     });
 
@@ -173,6 +177,7 @@ export class DiscordPresenceAdapter implements IPresenceService {
       this.lastError =
         error instanceof Error ? error.message : 'Discord not detected';
       logger.debug(`[DiscordRPC] Connection attempt failed: ${this.lastError}`);
+      this.onStatusChange?.();
       this.scheduleReconnect();
     } finally {
       this.isConnecting = false;
