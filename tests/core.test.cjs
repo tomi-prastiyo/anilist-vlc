@@ -9,6 +9,7 @@ const { MediaResolverService } = require('../dist/application/services/MediaReso
 const { SyncProgressUseCase } = require('../dist/application/useCases/SyncProgressUseCase.js');
 const { BuildPresenceUseCase } = require('../dist/application/useCases/BuildPresenceUseCase.js');
 const { WebMediaPlayerAdapter } = require('../dist/infrastructure/adapters/WebMediaPlayerAdapter.js');
+const hostUtils = require('../extensions/chrome/shared/hostUtils.js');
 
 test('AnimeTitleParser handles standard, numeric, season, movie, and hint cases', () => {
   const parser = new AnimeTitleParser();
@@ -319,13 +320,42 @@ test('Chrome extension manifest.json is valid and all referenced files exist', (
   );
 
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.content_scripts.length, 3);
+  assert.equal(manifest.content_scripts.length, 4);
+  assert.ok(
+    manifest.content_scripts.some(
+      (cs) =>
+        cs.matches.includes('*://*.disneyplus.com/*') &&
+        cs.matches.includes('*://*.hotstar.com/*'),
+    ),
+  );
   assert.ok(manifest.permissions.includes('scripting'));
   assert.ok(Array.isArray(manifest.optional_host_permissions));
+  assert.ok(manifest.optional_host_permissions.includes('*://*/*'));
+  assert.ok(manifest.optional_host_permissions.includes('https://*/*'));
+  assert.ok(manifest.optional_host_permissions.includes('http://*/*'));
   assert.ok(fs.existsSync(path.join(extDir, manifest.background.service_worker)));
   assert.ok(fs.existsSync(path.join(extDir, manifest.action.default_popup)));
+  assert.ok(fs.existsSync(path.join(extDir, 'shared/hostUtils.js')));
+  assert.ok(fs.existsSync(path.join(extDir, 'shared/syncClient.js')));
+  assert.ok(fs.existsSync(path.join(extDir, 'content/disneyplus.js')));
   assert.ok(fs.existsSync(path.join(extDir, 'content/customSite.js')));
   assert.ok(fs.existsSync(path.join(extDir, 'content/iframePlayer.js')));
+
+  const backgroundSrc = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8');
+  const popupSrc = fs.readFileSync(path.join(extDir, 'popup/popup.js'), 'utf8');
+  const syncClientSrc = fs.readFileSync(path.join(extDir, 'shared/syncClient.js'), 'utf8');
+  const disneySrc = fs.readFileSync(path.join(extDir, 'content/disneyplus.js'), 'utf8');
+  assert.ok(backgroundSrc.includes('chrome.permissions.onAdded'));
+  assert.ok(backgroundSrc.includes('GET_MEDIA_SESSION'));
+  assert.ok(backgroundSrc.includes('chrome.tabs.query'));
+  assert.ok(backgroundSrc.includes('lastSync'));
+  assert.ok(syncClientSrc.includes('shadowRoot'));
+  assert.ok(syncClientSrc.includes('seekable'));
+  assert.equal(syncClientSrc.includes('roots.pop()'), false);
+  assert.ok(syncClientSrc.includes('isBufferWindowVideo'));
+  assert.ok(disneySrc.includes('isExcludedContainer'));
+  assert.ok(disneySrc.includes('computeAnchoredTime'));
+  assert.equal(popupSrc.includes('*://${host}/*'), false);
 
   for (const cs of manifest.content_scripts) {
     for (const pattern of cs.matches) {
@@ -527,4 +557,479 @@ test('WebMediaPlayerAdapter accepts dynamic custom sources and shuts down cleanl
   } finally {
     await adapter.stop();
   }
+});
+
+test('MediaResolverService distinguishes Movie vs TV using duration without breaking 1-hour TV premieres', async () => {
+  const bunnyTv = {
+    id: 101291,
+    title: 'Seishun Buta Yarou wa Bunny Girl Senpai no Yume wo Minai',
+    englishTitle: 'Rascal Does Not Dream of Bunny Girl Senpai',
+    format: 'TV',
+    episodes: 13,
+    duration: 25,
+    siteUrl: 'https://anilist.co/anime/101291',
+  };
+
+  const dreamingGirlMovie = {
+    id: 104157,
+    title: 'Seishun Buta Yarou wa Yumemiru Shoujo no Yume wo Minai',
+    englishTitle: 'Rascal Does Not Dream of a Dreaming Girl',
+    format: 'MOVIE',
+    episodes: 1,
+    duration: 90,
+    siteUrl: 'https://anilist.co/anime/104157',
+  };
+
+  const dearFriendMovie = {
+    id: 199340,
+    title: 'Seishun Buta Yarou wa Dear Friend no Yume wo Minai',
+    englishTitle: 'Rascal Does Not Dream of a Dear Friend',
+    format: 'MOVIE',
+    episodes: 1,
+    duration: 118,
+    siteUrl: 'https://anilist.co/anime/199340',
+  };
+
+  const oshiNoKoTv = {
+    id: 150672,
+    title: '【Oshi no Ko】',
+    englishTitle: 'Oshi no Ko',
+    format: 'TV',
+    episodes: 11,
+    duration: 30,
+    siteUrl: 'https://anilist.co/anime/150672',
+  };
+
+  const reZeroTv = {
+    id: 21355,
+    title: 'Re:Zero kara Hajimeru Isekai Seikatsu',
+    englishTitle: 'Re:ZERO -Starting Life in Another World-',
+    format: 'TV',
+    episodes: 25,
+    duration: 25,
+    siteUrl: 'https://anilist.co/anime/21355',
+  };
+
+  const reZeroMovie = {
+    id: 100049,
+    title: 'Re:Zero kara Hajimeru Isekai Seikatsu - Memory Snow',
+    englishTitle: 'Re:ZERO -Starting Life in Another World- Memory Snow',
+    format: 'MOVIE',
+    episodes: 1,
+    duration: 60,
+    siteUrl: 'https://anilist.co/anime/100049',
+  };
+
+  const fakeClient = {
+    setAccessToken() {},
+    async getViewer() {
+      return { userId: 1, username: 'tester' };
+    },
+    async getUserAnimeList() {
+      return [
+        { mediaId: 101291, progress: 13, status: 'COMPLETED', media: bunnyTv },
+        { mediaId: 104157, progress: 0, status: 'REPEATING', media: dreamingGirlMovie },
+        { mediaId: 199340, progress: 0, status: 'PLANNING', media: dearFriendMovie },
+        { mediaId: 150672, progress: 0, status: 'CURRENT', media: oshiNoKoTv },
+        { mediaId: 21355, progress: 0, status: 'CURRENT', media: reZeroTv },
+        { mediaId: 100049, progress: 1, status: 'COMPLETED', media: reZeroMovie },
+      ];
+    },
+    async searchAnime(query) {
+      if (query.toLowerCase().includes('rascal')) {
+        return [bunnyTv, dreamingGirlMovie, dearFriendMovie];
+      }
+      return [];
+    },
+    async saveProgress() {
+      return { mediaId: 0, progress: 0, status: 'CURRENT' };
+    },
+  };
+
+  const fakeTranslator = {
+    async toEnglish(text) {
+      if (text.includes('Anak Berandalan')) {
+        return 'Rascal Does Not Dream of Bunny Girl Senpai';
+      }
+      return text;
+    },
+  };
+
+  const resolver = new MediaResolverService(fakeClient, fakeTranslator);
+
+  // 1. Bilibili Indonesia localized Movie (90m) -> picks Dreaming Girl Movie (REPEATING)
+  const idMovie = await resolver.resolve(
+    'Anak Berandalan Tidak Memimpikan Senior Dengan Kostum Kelinci',
+    'tester',
+    1,
+    5400,
+  );
+  assert.equal(idMovie?.media.id, 104157);
+
+  // 2. Crunchyroll grouped series distinguishes 90m Movie, 118m Movie, and 25m TV
+  const cr90m = await resolver.resolve('Rascal Does Not Dream Series', 'tester', 1, 5400);
+  assert.equal(cr90m?.media.id, 104157);
+
+  const cr118m = await resolver.resolve('Rascal Does Not Dream Series', 'tester', 1, 7080);
+  assert.equal(cr118m?.media.id, 199340);
+
+  const cr25m = await resolver.resolve('Rascal Does Not Dream Series', 'tester', 1, 1500);
+  assert.equal(cr25m?.media.id, 101291);
+
+  // 3. 1-hour TV premiere (Oshi no Ko Ep 1, 82m) stays TV
+  const oshiEp1 = await resolver.resolve('Oshi no Ko', 'tester', 1, 4920);
+  assert.equal(oshiEp1?.media.id, 150672);
+
+  // 4. 50-minute TV premiere (Re:ZERO Ep 1, 50m) stays TV even with a COMPLETED 60m movie
+  const reZeroEp1 = await resolver.resolve(
+    'Re:Zero kara Hajimeru Isekai Seikatsu',
+    'tester',
+    1,
+    3000,
+  );
+  assert.equal(reZeroEp1?.media.id, 21355);
+});
+
+test('AnimeTitleParser extracts release year for remakes without breaking episodes', () => {
+  const parser = new AnimeTitleParser();
+
+  assert.deepEqual(parser.parse('Magic Knight Rayearth (2026) - 10 (1080p).mkv'), {
+    title: 'Magic Knight Rayearth',
+    episode: 10,
+    season: null,
+    year: 2026,
+  });
+
+  assert.deepEqual(parser.parse('Hunter x Hunter (2011) - 01.mkv'), {
+    title: 'Hunter x Hunter',
+    episode: 1,
+    season: null,
+    year: 2011,
+  });
+});
+
+test('MediaResolverService uses 3-Tier priority and ongoing RELEASING boost for remakes', async () => {
+  const rayearth1994 = {
+    id: 435,
+    title: 'Magic Knight Rayearth',
+    englishTitle: 'Magic Knight Rayearth',
+    format: 'TV',
+    episodes: 20,
+    year: 1994,
+    status: 'FINISHED',
+    siteUrl: 'https://anilist.co/anime/435',
+  };
+
+  const rayearth2026 = {
+    id: 178868,
+    title: 'Magic Knight Rayearth (2026)',
+    englishTitle: 'Magic Knight Rayearth (2026)',
+    format: 'TV',
+    episodes: undefined,
+    year: 2026,
+    status: 'RELEASING',
+    siteUrl: 'https://anilist.co/anime/178868',
+  };
+
+  // 1. User has 2026 version in CURRENT (Tier 1) and Crunchyroll omits year -> 0 search calls, picks 178868
+  let searchCalls = 0;
+  const tier1Client = {
+    setAccessToken() {},
+    async getViewer() {
+      return { userId: 1, username: 'tester' };
+    },
+    async getUserAnimeList() {
+      return [
+        { mediaId: 178868, progress: 10, status: 'CURRENT', media: rayearth2026 },
+      ];
+    },
+    async searchAnime() {
+      searchCalls++;
+      return [rayearth1994, rayearth2026];
+    },
+    async saveProgress() {
+      return { mediaId: 0, progress: 0, status: 'CURRENT' };
+    },
+  };
+
+  const tier1Resolver = new MediaResolverService(tier1Client);
+  const fromTier1 = await tier1Resolver.resolve('Magic Knight Rayearth', 'tester', 10, 1440);
+  assert.equal(fromTier1?.media.id, 178868);
+  assert.equal(searchCalls, 0);
+
+  // 2. Explicit year without user list -> picks exact year (2026 vs 1994)
+  const searchClient = {
+    setAccessToken() {},
+    async getViewer() {
+      return { userId: 1, username: 'tester' };
+    },
+    async getUserAnimeList() {
+      return [];
+    },
+    async searchAnime(query) {
+      if (query.includes('2026')) return [rayearth2026];
+      return [rayearth1994, rayearth2026];
+    },
+    async saveProgress() {
+      return { mediaId: 0, progress: 0, status: 'CURRENT' };
+    },
+  };
+
+  const globalResolver = new MediaResolverService(searchClient);
+  const explicit2026 = await globalResolver.resolve('Magic Knight Rayearth', undefined, 10, 1440, 2026);
+  assert.equal(explicit2026?.media.id, 178868);
+
+  const explicit1994 = await globalResolver.resolve('Magic Knight Rayearth', undefined, 10, 1440, 1994);
+  assert.equal(explicit1994?.media.id, 435);
+
+  // 3. Even if user has 1994 COMPLETED (Tier 2) and is watching 2026 explicitly -> picks 2026 via Tier 3
+  const mixedClient = {
+    ...searchClient,
+    async getUserAnimeList() {
+      return [
+        { mediaId: 435, progress: 20, status: 'COMPLETED', media: rayearth1994 },
+      ];
+    },
+  };
+  const mixedResolver = new MediaResolverService(mixedClient);
+  const watchNewOverCompletedOld = await mixedResolver.resolve(
+    'Magic Knight Rayearth',
+    'tester',
+    1,
+    1440,
+    2026,
+  );
+  assert.equal(watchNewOverCompletedOld?.media.id, 178868);
+
+  // 4. User has 1994 in CURRENT (Tier 1) -> picks 1994
+  const oldTier1Client = {
+    ...searchClient,
+    async getUserAnimeList() {
+      return [
+        { mediaId: 435, progress: 5, status: 'CURRENT', media: rayearth1994 },
+      ];
+    },
+  };
+  const oldTier1Resolver = new MediaResolverService(oldTier1Client);
+  const watchOldInTier1 = await oldTier1Resolver.resolve('Magic Knight Rayearth', 'tester', 6, 1440);
+  assert.equal(watchOldInTier1?.media.id, 435);
+});
+
+test('Chrome extension hostUtils normalizes hosts, builds explicit origins, and strips brand suffixes', () => {
+  assert.equal(hostUtils.normalizeHost('https://www.disneyplus.com/id-id'), 'disneyplus.com');
+  assert.equal(hostUtils.normalizeHost('https://animepahe.pw:443/anime'), 'animepahe.pw');
+  assert.equal(hostUtils.normalizeHost('*.HiAnime.to/home'), 'hianime.to');
+
+  assert.equal(hostUtils.isValidHost('disneyplus.com'), true);
+  assert.equal(hostUtils.isValidHost('animepahe.pw'), true);
+  assert.equal(hostUtils.isValidHost('localhost'), false);
+  assert.equal(hostUtils.isValidHost('..invalid.com'), false);
+
+  const origins = hostUtils.buildHostOrigins('https://www.disneyplus.com/');
+  assert.deepEqual(origins, [
+    'https://disneyplus.com/*',
+    'https://*.disneyplus.com/*',
+    'http://disneyplus.com/*',
+    'http://*.disneyplus.com/*',
+  ]);
+  assert.equal(origins.some((o) => o.startsWith('*://')), false);
+
+  assert.equal(
+    hostUtils.matchesHostOrigins(['https://disneyplus.com/*'], 'www.disneyplus.com'),
+    true,
+  );
+  assert.equal(
+    hostUtils.matchesHostOrigins(['https://*.animepahe.pw/*'], 'animepahe.pw'),
+    true,
+  );
+  assert.equal(
+    hostUtils.matchesHostOrigins(['https://*/*'], 'disneyplus.com'),
+    true,
+  );
+  assert.equal(
+    hostUtils.matchesHostOrigins(['https://example.com/*'], 'disneyplus.com'),
+    false,
+  );
+
+  assert.equal(hostUtils.hasAllIframeOrigins(['https://*/*']), true);
+  assert.equal(hostUtils.hasAllIframeOrigins(['*://*/*']), true);
+  assert.equal(hostUtils.hasAllIframeOrigins(['https://disneyplus.com/*']), false);
+
+  assert.equal(
+    hostUtils.stripSiteBrandSuffix('Watch Frieren Episode 1 | Disney+', 'disneyplus'),
+    'Frieren Episode 1',
+  );
+  assert.equal(
+    hostUtils.stripSiteBrandSuffix('Sousou no Frieren | Disney+ Hotstar', 'disneyplus'),
+    'Sousou no Frieren',
+  );
+  assert.equal(
+    hostUtils.stripSiteBrandSuffix(
+      'Watch Solo Leveling Episode 12 - animepahe Online',
+      'animepahe',
+    ),
+    'Solo Leveling Episode 12',
+  );
+});
+
+test('Chrome extension hostUtils and AnimeTitleParser handle Disney+ titles, S1:E5, and MediaSession metadata', () => {
+  assert.equal(hostUtils.isGenericSiteTitle('Disney+ | Video Player', 'disneyplus'), true);
+  assert.equal(hostUtils.isGenericSiteTitle('Disney+', 'disneyplus'), true);
+  assert.equal(hostUtils.isGenericSiteTitle('Disney+ Hotstar', 'disneyplus'), true);
+  assert.equal(hostUtils.isGenericSiteTitle('Video Player', 'disneyplus'), true);
+  assert.equal(hostUtils.isGenericSiteTitle('Bleach: Thousand-Year Blood War', 'disneyplus'), false);
+
+  assert.deepEqual(
+    hostUtils.parseEpisodeMetadata(
+      'Bleach: Thousand-Year Blood War',
+      'S1:E5 Wrath as a Lightning',
+      'disneyplus',
+    ),
+    { title: 'Bleach: Thousand-Year Blood War', episode: '5' },
+  );
+  assert.deepEqual(
+    hostUtils.parseEpisodeMetadata(
+      'Bleach: Thousand-Year Blood War',
+      'S2:E4 The Killers',
+      'disneyplus',
+    ),
+    { title: 'Bleach: Thousand-Year Blood War Season 2', episode: '4' },
+  );
+  assert.deepEqual(
+    hostUtils.parseEpisodeMetadata('Medalist', 'M1 E12', 'disneyplus'),
+    { title: 'Medalist', episode: '12' },
+  );
+  assert.equal(
+    hostUtils.parseEpisodeMetadata('Disney+ | Video Player', '', 'disneyplus'),
+    null,
+  );
+  assert.deepEqual(
+    hostUtils.parseEpisodeMetadata('Magic Knight Rayearth (2026) - 10 - animepahe', '', 'animepahe'),
+    { title: 'Magic Knight Rayearth (2026)', episode: '10' },
+  );
+
+  assert.deepEqual(
+    hostUtils.extractFromMediaSession(
+      { artist: 'Bleach: Thousand-Year Blood War', title: 'S2:E4 The Killers', album: 'Disney+' },
+      'disneyplus',
+    ),
+    { title: 'Bleach: Thousand-Year Blood War Season 2', episode: '4' },
+  );
+  assert.deepEqual(
+    hostUtils.extractFromMediaSession(
+      { title: 'Bleach: Thousand-Year Blood War', artist: 'S1:E5 Wrath as a Lightning', album: 'Disney+' },
+      'disneyplus',
+    ),
+    { title: 'Bleach: Thousand-Year Blood War', episode: '5' },
+  );
+  assert.equal(
+    hostUtils.extractFromMediaSession(
+      { title: 'Disney+ | Video Player', artist: '', album: 'Disney+' },
+      'disneyplus',
+    ),
+    null,
+  );
+
+  const parser = new AnimeTitleParser();
+  assert.deepEqual(parser.parse('Bleach: Thousand-Year Blood War S1:E5'), {
+    title: 'Bleach: Thousand-Year Blood War',
+    episode: 5,
+    season: 1,
+  });
+  assert.deepEqual(parser.parse('Bleach S02E04.mkv'), {
+    title: 'Bleach',
+    episode: 4,
+    season: 2,
+  });
+  assert.deepEqual(parser.parse('Medalist M1 E12'), {
+    title: 'Medalist',
+    episode: 12,
+    season: 1,
+  });
+
+  assert.equal(hostUtils.isBuiltInHost('www.apps.disneyplus.com'), true);
+  assert.equal(hostUtils.isBuiltInHost('hotstar.com'), true);
+  assert.equal(hostUtils.isBuiltInHost('animepahe.pw'), false);
+
+  assert.deepEqual(
+    hostUtils.parseEpisodeMetadata(
+      'The Blood Warfare - Watch Episode 5 of Bleach: Thousand-Year Blood War on Disney+ Hotstar',
+      '',
+      'disneyplus',
+    ),
+    { title: 'Bleach: Thousand-Year Blood War', episode: '5' },
+  );
+
+  assert.equal(
+    hostUtils.extractTitleFromUrl(
+      'https://www.apps.disneyplus.com/id/shows/bleach-thousand-year-blood-war/1260117488/watch',
+    ),
+    'Bleach Thousand Year Blood War',
+  );
+  assert.equal(
+    hostUtils.extractTitleFromUrl('https://www.disneyplus.com/play/123456'),
+    '',
+  );
+
+  assert.deepEqual(hostUtils.parseClockToSeconds('-10:55'), {
+    seconds: 655,
+    isRemaining: true,
+  });
+  assert.deepEqual(hostUtils.parseClockToSeconds('−21:03'), {
+    seconds: 1263,
+    isRemaining: true,
+  });
+  assert.deepEqual(hostUtils.parseClockToSeconds('13:05'), {
+    seconds: 785,
+    isRemaining: false,
+  });
+  assert.deepEqual(hostUtils.parseClockToSeconds('24:00'), {
+    seconds: 1440,
+    isRemaining: false,
+  });
+  assert.deepEqual(hostUtils.parseClockToSeconds('1:02:15'), {
+    seconds: 3735,
+    isRemaining: false,
+  });
+  assert.equal(hostUtils.parseClockToSeconds('invalid'), null);
+
+  assert.deepEqual(hostUtils.parseAriaTimeText('13:05 of 24:00'), {
+    time: 785,
+    length: 1440,
+  });
+  assert.deepEqual(hostUtils.parseAriaTimeText('02:57 / 24:00'), {
+    time: 177,
+    length: 1440,
+  });
+  assert.deepEqual(
+    hostUtils.parseAriaTimeText('13 minutes 5 seconds of 24 minutes'),
+    { time: 785, length: 1440 },
+  );
+  assert.deepEqual(
+    hostUtils.parseAriaTimeText('13 menit 5 detik dari 24 menit 10 detik'),
+    { time: 785, length: 1450 },
+  );
+  assert.equal(hostUtils.parseAriaTimeText('Volume 80%'), null);
+
+  assert.deepEqual(
+    hostUtils.computeAnchoredTime(
+      { playerTime: 785, playerLength: 1440, videoTime: 339 },
+      399,
+    ),
+    { time: 845, length: 1440, stale: false },
+  );
+  assert.deepEqual(
+    hostUtils.computeAnchoredTime(
+      { playerTime: 1400, playerLength: 1440, videoTime: 100 },
+      200,
+    ),
+    { time: 1440, length: 1440, stale: false },
+  );
+  assert.deepEqual(
+    hostUtils.computeAnchoredTime(
+      { playerTime: 785, playerLength: 1440, videoTime: 339 },
+      10,
+    ),
+    { time: 785, length: 1440, stale: true },
+  );
 });

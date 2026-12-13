@@ -35,6 +35,7 @@ export type PlaybackSource =
   | 'bilibili'
   | 'crunchyroll'
   | 'youtube'
+  | 'disneyplus'
   | 'web'
   | (string & {});
 
@@ -46,6 +47,7 @@ export interface ParsedTitle {
   title: string;
   episode: number | null;
   season: number | null;
+  year?: number;
 }
 
 export interface PlaybackStatus {
@@ -64,6 +66,7 @@ export interface MediaInfo {
   synonyms?: string[];
   coverImage?: string;
   episodes?: number;
+  duration?: number;
   format?: MediaFormat;
   genres?: string[];
   averageScore?: number;

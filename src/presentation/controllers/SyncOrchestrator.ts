@@ -44,6 +44,7 @@ export class SyncOrchestrator {
   private currentPlayback: PlaybackStatus | null = null;
   private currentEpisodeNum: number | null = null;
   private currentParsedTitle = '';
+  private currentYear: number | undefined = undefined;
   private currentSyncStatus: SyncStatus = 'idle';
   private currentSyncMessage: string | undefined;
   private autoSyncAttempted = false;
@@ -112,6 +113,8 @@ export class SyncOrchestrator {
         this.currentParsedTitle,
         profile.userId || profile.username,
         this.currentEpisodeNum,
+        this.currentPlayback.length,
+        this.currentYear,
       ));
 
     if (!resolved) {
@@ -157,7 +160,11 @@ export class SyncOrchestrator {
       );
       const settings = this.deps.getSettings();
       const profile = this.getAuthProfile(settings);
-      const episodeKey = `${parsed.title.toLowerCase()}::${parsed.episode ?? ''}`;
+      const durationBucket =
+        playback.length >= DEFAULTS.MOVIE_DURATION_THRESHOLD_SECONDS
+          ? `long-${Math.round(playback.length / 900)}`
+          : 'std';
+      const episodeKey = `${parsed.title.toLowerCase()}::${parsed.episode ?? ''}::${durationBucket}::${parsed.year ?? ''}`;
 
       if (episodeKey !== this.currentEpisodeKey) {
         this.currentEpisodeKey = episodeKey;
@@ -170,7 +177,7 @@ export class SyncOrchestrator {
         this.currentSyncMessage = undefined;
 
         logger.info(
-          `[Orchestrator] Detected (${playback.source}): "${parsed.title}"${parsed.episode ? ` Ep ${parsed.episode}` : ''}`,
+          `[Orchestrator] Detected (${playback.source}): "${parsed.title}"${parsed.year ? ` (${parsed.year})` : ''}${parsed.episode ? ` Ep ${parsed.episode}` : ''}`,
         );
 
         if (parsed.title) {
@@ -179,6 +186,8 @@ export class SyncOrchestrator {
               parsed.title,
               profile ? profile.userId || profile.username : undefined,
               parsed.episode,
+              playback.length,
+              parsed.year,
             )
             .catch((err) => {
               logger.warn(
@@ -192,6 +201,7 @@ export class SyncOrchestrator {
       this.currentPlayback = playback;
       this.currentParsedTitle = parsed.title;
       this.currentEpisodeNum = parsed.episode;
+      this.currentYear = parsed.year;
 
       // Update Discord Presence (diff-guarded inside adapter)
       const activity = this.deps.buildPresence.build({
@@ -304,6 +314,7 @@ export class SyncOrchestrator {
     this.currentResolved = null;
     this.currentEpisodeNum = null;
     this.currentParsedTitle = '';
+    this.currentYear = undefined;
     this.currentSyncStatus = 'idle';
     this.currentSyncMessage = undefined;
     this.autoSyncAttempted = false;

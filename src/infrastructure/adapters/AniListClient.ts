@@ -21,6 +21,7 @@ const MEDIA_FIELDS = `
   synonyms
   coverImage { large }
   episodes
+  duration
   format
   genres
   averageScore
@@ -35,6 +36,7 @@ interface RawMedia {
   synonyms?: string[] | null;
   coverImage?: { large?: string | null } | null;
   episodes?: number | null;
+  duration?: number | null;
   format?: string | null;
   genres?: string[] | null;
   averageScore?: number | null;
@@ -56,6 +58,7 @@ function mapMedia(raw: RawMedia): MediaInfo {
     synonyms: raw.synonyms ?? undefined,
     coverImage: raw.coverImage?.large ?? undefined,
     episodes: raw.episodes ?? undefined,
+    duration: raw.duration ?? undefined,
     format: (raw.format as MediaFormat) ?? undefined,
     genres: raw.genres ?? undefined,
     averageScore: raw.averageScore ?? undefined,
