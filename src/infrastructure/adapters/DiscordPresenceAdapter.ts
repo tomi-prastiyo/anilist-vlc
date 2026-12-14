@@ -227,7 +227,8 @@ export class DiscordPresenceAdapter implements IPresenceService {
       prev.largeImageKey !== next.largeImageKey ||
       prev.largeImageText !== next.largeImageText ||
       prev.smallImageKey !== next.smallImageKey ||
-      prev.smallImageText !== next.smallImageText
+      prev.smallImageText !== next.smallImageText ||
+      (prev.buttons?.length ?? 0) !== (next.buttons?.length ?? 0)
     ) {
       return true;
     }
