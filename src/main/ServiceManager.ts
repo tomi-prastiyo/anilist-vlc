@@ -172,8 +172,19 @@ export class ServiceManager {
   }
 
   async updateSettings(patch: AppSettingsPatch): Promise<AppSettings> {
+    const prev = this.store.getSettings();
     const updated = this.store.updateSettings(patch);
-    await this.restart();
+    const needsRestart =
+      JSON.stringify(prev.vlc) !== JSON.stringify(updated.vlc) ||
+      JSON.stringify(prev.discord) !== JSON.stringify(updated.discord) ||
+      JSON.stringify(prev.sync) !== JSON.stringify(updated.sync);
+
+    if (needsRestart) {
+      await this.restart();
+    } else {
+      this.aniListClient.setAccessToken(updated.anilist.accessToken);
+      this.orchestrator?.notifyHealthChanged();
+    }
     return updated;
   }
 

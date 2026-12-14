@@ -222,8 +222,12 @@ export class DiscordPresenceAdapter implements IPresenceService {
     if (
       prev.details !== next.details ||
       prev.state !== next.state ||
+      prev.statusDisplayType !== next.statusDisplayType ||
+      prev.detailsUrl !== next.detailsUrl ||
       prev.largeImageKey !== next.largeImageKey ||
-      prev.smallImageKey !== next.smallImageKey
+      prev.largeImageText !== next.largeImageText ||
+      prev.smallImageKey !== next.smallImageKey ||
+      prev.smallImageText !== next.smallImageText
     ) {
       return true;
     }
@@ -232,11 +236,24 @@ export class DiscordPresenceAdapter implements IPresenceService {
     const nextHasTime = next.startTimestamp !== undefined;
     if (prevHasTime !== nextHasTime) return true;
 
+    const prevHasEnd = prev.endTimestamp !== undefined;
+    const nextHasEnd = next.endTimestamp !== undefined;
+    if (prevHasEnd !== nextHasEnd) return true;
+
     if (prevHasTime && nextHasTime) {
-      const drift = Math.abs(
+      const startDrift = Math.abs(
         (next.startTimestamp ?? 0) - (prev.startTimestamp ?? 0),
       );
-      if (drift > DEFAULTS.DISCORD_SEEK_DRIFT_SECONDS) {
+      if (startDrift > DEFAULTS.DISCORD_SEEK_DRIFT_SECONDS) {
+        return true;
+      }
+    }
+
+    if (prevHasEnd && nextHasEnd) {
+      const endDrift = Math.abs(
+        (next.endTimestamp ?? 0) - (prev.endTimestamp ?? 0),
+      );
+      if (endDrift > DEFAULTS.DISCORD_SEEK_DRIFT_SECONDS) {
         return true;
       }
     }

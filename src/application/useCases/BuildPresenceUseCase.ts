@@ -1,5 +1,6 @@
 import { DiscordActivity } from '../../domain';
 import { ANILIST_ENDPOINTS, DISCORD_LIMITS } from '../../shared/constants';
+import { formatClock, formatSourceLabel } from '../../shared/formatters';
 import {
   AuthProfile,
   MediaInfo,
@@ -21,30 +22,32 @@ export class BuildPresenceUseCase {
   build(input: BuildPresenceInput): DiscordActivity {
     const { playback, parsed, media, profile } = input;
     const isPlaying = playback.state === 'playing';
-    const stateIcon = isPlaying ? '▶' : '⏸';
+    const isMovie = media?.format === 'MOVIE';
     const title = media?.title || parsed.title || playback.rawTitle;
+    const scoreLabel = media?.averageScore
+      ? `★ ${(media.averageScore / 10).toFixed(1)}`
+      : null;
+    const pauseClock =
+      !isPlaying && playback.length > 0
+        ? ` (${formatClock(playback.time)} / ${formatClock(playback.length)})`
+        : '';
 
-    let episodeInfo: string;
-    if (parsed.episode !== null) {
-      const total = media?.episodes ?? '?';
-      episodeInfo = `${stateIcon} Episode ${parsed.episode}/${total}`;
-      if (media?.episodes) {
-        const pct = Math.min(
-          100,
-          Math.round((parsed.episode / media.episodes) * 100),
-        );
-        episodeInfo += ` (${pct}%)`;
-      }
-      if (!isPlaying) {
-        episodeInfo += ' · Paused';
-      }
+    let primaryState: string;
+    if (isMovie) {
+      primaryState = isPlaying
+        ? ['Movie', scoreLabel].filter(Boolean).join(' · ')
+        : `⏸ Movie · Paused${pauseClock}`;
+    } else if (parsed.episode !== null) {
+      const epLabel = media?.episodes
+        ? `Ep ${parsed.episode} of ${media.episodes}`
+        : `Ep ${parsed.episode}`;
+      primaryState = isPlaying
+        ? [epLabel, scoreLabel].filter(Boolean).join(' · ')
+        : `⏸ ${epLabel} · Paused${pauseClock}`;
     } else {
-      episodeInfo = `${stateIcon} ${isPlaying ? 'Watching' : 'Paused'}`;
-    }
-
-    const stateParts = [episodeInfo];
-    if (media?.averageScore) {
-      stateParts.push(`★ ${media.averageScore}/100`);
+      primaryState = isPlaying
+        ? ['Watching', scoreLabel].filter(Boolean).join(' · ')
+        : `⏸ Paused${pauseClock}`;
     }
 
     const tooltipParts = [
@@ -57,10 +60,16 @@ export class BuildPresenceUseCase {
       ? `${ANILIST_ENDPOINTS.USER_BASE_URL}/${encodeURIComponent(profile.username)}`
       : undefined;
 
+    const sourceLabel = formatSourceLabel(playback.source);
+    const smallImageParts = [
+      sourceLabel ? `Watching on ${sourceLabel}` : null,
+      profile?.username ? `AniList: ${profile.username}` : null,
+    ].filter((part): part is string => Boolean(part));
+
     const activity: DiscordActivity = {
       details: this.truncate(title, DISCORD_LIMITS.MAX_TEXT_LENGTH),
       detailsUrl: media?.siteUrl,
-      state: this.truncate(stateParts.join('  '), DISCORD_LIMITS.MAX_TEXT_LENGTH),
+      state: this.truncate(primaryState, DISCORD_LIMITS.MAX_TEXT_LENGTH),
       instance: true,
       largeImageKey: media?.coverImage || DISCORD_LIMITS.FALLBACK_IMAGE_KEY,
       largeImageUrl: media?.siteUrl || media?.coverImage,
@@ -71,12 +80,11 @@ export class BuildPresenceUseCase {
       smallImageKey: profile?.avatarUrl || DISCORD_LIMITS.FALLBACK_IMAGE_KEY,
       smallImageUrl: profileUrl,
       smallImageText: this.truncate(
-        profile?.username
-          ? `AniList: ${profile.username}`
-          : DISCORD_LIMITS.FALLBACK_TEXT,
+        smallImageParts.join(' · ') || DISCORD_LIMITS.FALLBACK_TEXT,
         DISCORD_LIMITS.MAX_TEXT_LENGTH,
       ),
       type: DISCORD_LIMITS.ACTIVITY_TYPE_WATCHING,
+      statusDisplayType: DISCORD_LIMITS.STATUS_DISPLAY_DETAILS,
     };
 
     if (isPlaying && playback.length > 0) {

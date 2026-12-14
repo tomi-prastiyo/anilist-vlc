@@ -76,10 +76,23 @@ export interface MediaInfo {
   siteUrl: string;
 }
 
+export interface FuzzyDate {
+  year?: number | null;
+  month?: number | null;
+  day?: number | null;
+}
+
+export interface SaveProgressDates {
+  startedAt?: FuzzyDate;
+  completedAt?: FuzzyDate;
+}
+
 export interface UserMediaListEntry {
   mediaId: number;
   progress: number;
   status: MediaListStatus;
+  startedAt?: FuzzyDate;
+  completedAt?: FuzzyDate;
   media: MediaInfo;
 }
 

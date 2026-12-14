@@ -67,9 +67,20 @@ export const RATE_LIMIT_DEFAULTS = {
 export const DISCORD_LIMITS = {
   MAX_TEXT_LENGTH: 128,
   ACTIVITY_TYPE_WATCHING: 3,
+  STATUS_DISPLAY_DETAILS: 2,
   FALLBACK_IMAGE_KEY: 'anilist_default',
   FALLBACK_TEXT: 'AniList VLC Sync',
 } as const;
+
+export const SOURCE_LABELS: Record<string, string> = {
+  vlc: 'VLC',
+  bilibili: 'Bilibili',
+  crunchyroll: 'Crunchyroll',
+  youtube: 'YouTube',
+  disneyplus: 'Disney+',
+  animepahe: 'AnimePahe',
+  web: 'Web',
+};
 
 export const IPC_CHANNELS = {
   CONFIG_GET: 'config:get',

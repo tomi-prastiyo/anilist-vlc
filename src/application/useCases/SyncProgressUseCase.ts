@@ -1,8 +1,10 @@
 import { IAnimeClient } from '../../domain';
 import { DEFAULTS } from '../../shared/constants';
 import {
+  FuzzyDate,
   MediaInfo,
   MediaListStatus,
+  SaveProgressDates,
   SyncProgressResult,
   UserMediaListEntry,
 } from '../../shared/types';
@@ -95,17 +97,48 @@ export class SyncProgressUseCase {
       nextStatus = 'CURRENT';
     }
 
+    const isRepeating = existing?.status === 'REPEATING';
+    const today = this.getTodayFuzzyDate();
+    const dates: SaveProgressDates = {};
+
+    if (isRepeating) {
+      if (
+        episode === 1 ||
+        (existing?.progress ?? 0) === 0 ||
+        !this.hasFuzzyDate(existing?.startedAt)
+      ) {
+        dates.startedAt = today;
+      }
+    } else if (!this.hasFuzzyDate(existing?.startedAt)) {
+      dates.startedAt = today;
+    }
+
+    if (
+      nextStatus === 'COMPLETED' &&
+      (isRepeating || !this.hasFuzzyDate(existing?.completedAt))
+    ) {
+      dates.completedAt = today;
+    }
+
     const saved = await this.aniListClient.saveProgress(
       media.id,
       episode,
       nextStatus,
+      dates.startedAt || dates.completedAt ? dates : undefined,
     );
+
+    const updatedStartedAt =
+      saved.startedAt ?? dates.startedAt ?? existing?.startedAt;
+    const updatedCompletedAt =
+      saved.completedAt ?? dates.completedAt ?? existing?.completedAt;
 
     this.mediaResolver.updateCachedProgress(
       usernameOrId,
       media,
       saved.progress,
       saved.status,
+      updatedStartedAt,
+      updatedCompletedAt,
     );
 
     return {
@@ -115,6 +148,19 @@ export class SyncProgressUseCase {
       title: media.title,
       episode: saved.progress,
       status: saved.status,
+    };
+  }
+
+  private hasFuzzyDate(date?: FuzzyDate | null): boolean {
+    return Boolean(date && (date.year || date.month || date.day));
+  }
+
+  private getTodayFuzzyDate(): FuzzyDate {
+    const now = new Date();
+    return {
+      year: now.getFullYear(),
+      month: now.getMonth() + 1,
+      day: now.getDate(),
     };
   }
 }

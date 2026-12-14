@@ -2,6 +2,8 @@ export type {
   MediaInfo,
   MediaListStatus,
   AnimeReleaseStatus,
+  FuzzyDate,
+  SaveProgressDates,
   UserMediaListEntry,
   PlaybackState,
   PlaybackSource,

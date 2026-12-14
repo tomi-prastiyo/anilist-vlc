@@ -8,7 +8,9 @@ const { TtlCache } = require('../dist/infrastructure/cache/TtlCache.js');
 const { MediaResolverService } = require('../dist/application/services/MediaResolverService.js');
 const { SyncProgressUseCase } = require('../dist/application/useCases/SyncProgressUseCase.js');
 const { BuildPresenceUseCase } = require('../dist/application/useCases/BuildPresenceUseCase.js');
+const { SyncOrchestrator } = require('../dist/presentation/controllers/SyncOrchestrator.js');
 const { WebMediaPlayerAdapter } = require('../dist/infrastructure/adapters/WebMediaPlayerAdapter.js');
+const { formatClock, formatSourceLabel } = require('../dist/shared/formatters.js');
 const hostUtils = require('../extensions/chrome/shared/hostUtils.js');
 
 test('AnimeTitleParser handles standard, numeric, season, movie, and hint cases', () => {
@@ -262,7 +264,7 @@ test('SyncProgressUseCase handles threshold, downgrade guard, transitions, and r
   assert.equal(repeating.synced, true);
 });
 
-test('BuildPresenceUseCase builds truncated payload with timestamps only when playing', () => {
+test('BuildPresenceUseCase builds clean Series, Movie, and Paused payloads with platform labels', () => {
   const builder = new BuildPresenceUseCase();
   const longTitle = 'A'.repeat(160);
 
@@ -290,8 +292,11 @@ test('BuildPresenceUseCase builds truncated payload with timestamps only when pl
   });
 
   assert.equal(playing.details.length <= 128, true);
-  assert.equal(playing.state.length <= 128, true);
+  assert.equal(playing.state, 'Ep 4 of 12 · ★ 8.8');
   assert.equal(playing.largeImageText.length <= 128, true);
+  assert.equal(playing.smallImageText, 'Watching on VLC · AniList: tester');
+  assert.equal(playing.type, 3);
+  assert.equal(playing.statusDisplayType, 2);
   assert.equal(typeof playing.startTimestamp, 'number');
   assert.equal(typeof playing.endTimestamp, 'number');
   assert.equal(playing.buttons?.length, 2);
@@ -310,7 +315,53 @@ test('BuildPresenceUseCase builds truncated payload with timestamps only when pl
 
   assert.equal(paused.startTimestamp, undefined);
   assert.equal(paused.endTimestamp, undefined);
-  assert.match(paused.state, /Paused/);
+  assert.equal(paused.state, '⏸ Ep 1 · Paused (05:00 / 24:00)');
+  assert.equal(paused.smallImageText, 'Watching on Crunchyroll');
+
+  const moviePlaying = builder.build({
+    playback: {
+      source: 'disneyplus',
+      rawTitle: 'Your Name',
+      length: 5400,
+      time: 2712,
+      state: 'playing',
+    },
+    parsed: { title: 'Your Name', episode: 1, season: null },
+    media: {
+      id: 21519,
+      title: 'Kimi no Na wa.',
+      format: 'MOVIE',
+      episodes: 1,
+      averageScore: 87,
+      siteUrl: 'https://anilist.co/anime/21519',
+    },
+    profile: null,
+  });
+
+  assert.equal(moviePlaying.state, 'Movie · ★ 8.7');
+  assert.equal(moviePlaying.smallImageText, 'Watching on Disney+');
+
+  const moviePaused = builder.build({
+    playback: {
+      source: 'disneyplus',
+      rawTitle: 'Your Name',
+      length: 5400,
+      time: 2712,
+      state: 'paused',
+    },
+    parsed: { title: 'Your Name', episode: 1, season: null },
+    media: {
+      id: 21519,
+      title: 'Kimi no Na wa.',
+      format: 'MOVIE',
+      episodes: 1,
+      averageScore: 87,
+      siteUrl: 'https://anilist.co/anime/21519',
+    },
+    profile: null,
+  });
+
+  assert.equal(moviePaused.state, '⏸ Movie · Paused (45:12 / 1:30:00)');
 });
 
 test('Chrome extension manifest.json is valid and all referenced files exist', () => {
@@ -1032,4 +1083,311 @@ test('Chrome extension hostUtils and AnimeTitleParser handle Disney+ titles, S1:
     ),
     { time: 785, length: 1440, stale: true },
   );
+
+  assert.equal(formatClock(0), '00:00');
+  assert.equal(formatClock(785), '13:05');
+  assert.equal(formatClock(5400), '1:30:00');
+  assert.equal(formatSourceLabel('disneyplus'), 'Disney+');
+  assert.equal(formatSourceLabel('vlc'), 'VLC');
+  assert.equal(formatSourceLabel('custom_site'), 'Custom Site');
+});
+
+test('SyncOrchestrator defaults episode to 1 for Movie playback and supports auto + manual sync', async () => {
+  const movieMedia = {
+    id: 104157,
+    title: 'Seishun Buta Yarou wa Yumemiru Shoujo no Yume wo Minai',
+    englishTitle: 'Rascal Does Not Dream of a Dreaming Girl',
+    format: 'MOVIE',
+    episodes: 1,
+    duration: 90,
+    siteUrl: 'https://anilist.co/anime/104157',
+  };
+
+  const savedCalls = [];
+  let playbackTime = 1200;
+  let lastSnapshot = null;
+
+  const fakeClient = {
+    setAccessToken() {},
+    async getViewer() {
+      return { userId: 1, username: 'tester' };
+    },
+    async getUserAnimeList() {
+      return [
+        { mediaId: 104157, progress: 0, status: 'PLANNING', media: movieMedia },
+      ];
+    },
+    async searchAnime() {
+      return [movieMedia];
+    },
+    async saveProgress(mediaId, progress, status) {
+      savedCalls.push({ mediaId, progress, status });
+      return { mediaId, progress, status: status || 'COMPLETED' };
+    },
+  };
+
+  const resolver = new MediaResolverService(fakeClient);
+  const syncProgress = new SyncProgressUseCase(fakeClient, resolver);
+  const buildPresence = new BuildPresenceUseCase();
+  const titleParser = new AnimeTitleParser();
+
+  const orchestrator = new SyncOrchestrator({
+    mediaPlayer: {
+      async getPlaybackStatus() {
+        return {
+          source: 'vlc',
+          rawTitle: 'Seishun Buta Yarou wa Yumemiru Shoujo no Yume o Minai.mkv',
+          length: 5400,
+          time: playbackTime,
+          state: 'playing',
+        };
+      },
+      getHealthStatus() {
+        return { status: 'online', message: 'Connected' };
+      },
+    },
+    presenceService: {
+      async connect() {},
+      async disconnect() {},
+      async setActivity() {},
+      async clearActivity() {},
+      getHealthStatus() {
+        return { status: 'online', message: 'Connected', enabled: true };
+      },
+    },
+    titleParser,
+    mediaResolver: resolver,
+    syncProgress,
+    buildPresence,
+    getSettings: () => ({
+      vlc: { host: '127.0.0.1', port: 8080, password: '' },
+      anilist: {
+        clientId: 'id',
+        clientSecret: 'secret',
+        redirectUri: 'https://anilist.co/api/v2/oauth/pin',
+        accessToken: 'token',
+        userId: 1,
+        username: 'tester',
+      },
+      discord: { enabled: true, clientId: 'discord-id' },
+      sync: { thresholdPercent: 80, pollIntervalMs: 60000, webPort: 47392 },
+    }),
+    getHealth: () => ({
+      vlc: { status: 'online', message: 'OK', host: '127.0.0.1', port: 8080 },
+      web: { status: 'online', message: 'OK', port: 47392 },
+      discord: { status: 'online', message: 'OK', enabled: true },
+      anilist: {
+        status: 'online',
+        authenticated: true,
+        profile: { userId: 1, username: 'tester' },
+      },
+    }),
+    getRateLimit: () => ({
+      remaining: 90,
+      limit: 90,
+      resetAt: 0,
+      isWarning: false,
+      isCritical: false,
+    }),
+    onSnapshotChange(snapshot) {
+      lastSnapshot = snapshot;
+    },
+  });
+
+  try {
+    await orchestrator.start(60000);
+    assert.equal(lastSnapshot?.nowPlaying?.episode, 1);
+    assert.equal(lastSnapshot?.nowPlaying?.syncStatus, 'pending');
+    assert.equal(savedCalls.length, 0);
+
+    // Manual sync works on Movie even below 80% threshold
+    const manualRes = await orchestrator.manualSync();
+    assert.equal(manualRes?.synced, true);
+    assert.equal(manualRes?.episode, 1);
+    assert.equal(manualRes?.status, 'COMPLETED');
+    assert.equal(savedCalls.length, 1);
+
+    // Auto-sync triggers when playback crosses 80% (fresh movie entry)
+    playbackTime = 4500;
+    const autoOrchestrator = new SyncOrchestrator({
+      ...orchestrator.deps,
+      onSnapshotChange(snapshot) {
+        lastSnapshot = snapshot;
+      },
+    });
+    // Directly test auto-sync path on fresh client state
+    savedCalls.length = 0;
+    resolver.clearCaches();
+    await autoOrchestrator.start(60000);
+    assert.equal(savedCalls.length, 1);
+    assert.deepEqual(savedCalls[0], {
+      mediaId: 104157,
+      progress: 1,
+      status: 'COMPLETED',
+    });
+    autoOrchestrator.stop();
+  } finally {
+    orchestrator.stop();
+  }
+});
+
+test('SyncProgressUseCase fills startedAt/completedAt on normal watch and overwrites on REPEATING', async () => {
+  const now = new Date();
+  const today = {
+    year: now.getFullYear(),
+    month: now.getMonth() + 1,
+    day: now.getDate(),
+  };
+
+  const calls = [];
+  const fakeClient = {
+    setAccessToken() {},
+    async getViewer() {
+      return { userId: 1, username: 'tester' };
+    },
+    async getUserAnimeList() {
+      return [];
+    },
+    async searchAnime() {
+      return [];
+    },
+    async saveProgress(mediaId, progress, status, dates) {
+      calls.push({ mediaId, progress, status, dates });
+      return {
+        mediaId,
+        progress,
+        status: status || 'CURRENT',
+        startedAt: dates?.startedAt,
+        completedAt: dates?.completedAt,
+      };
+    },
+  };
+
+  const resolver = new MediaResolverService(fakeClient);
+  const useCase = new SyncProgressUseCase(fakeClient, resolver);
+
+  const seriesMedia = {
+    id: 700,
+    title: 'Sample Series',
+    format: 'TV',
+    episodes: 12,
+    siteUrl: 'https://anilist.co/anime/700',
+  };
+  const movieMedia = {
+    id: 701,
+    title: 'Sample Movie',
+    format: 'MOVIE',
+    episodes: 1,
+    siteUrl: 'https://anilist.co/anime/701',
+  };
+
+  // 1. PLANNING Ep 1 -> sets startedAt = today, no completedAt
+  await useCase.execute({
+    media: seriesMedia,
+    episode: 1,
+    usernameOrId: 1,
+    listEntry: { mediaId: 700, progress: 0, status: 'PLANNING', media: seriesMedia },
+  });
+  assert.deepEqual(calls[0].dates, { startedAt: today });
+
+  // 2. CURRENT with existing startedAt -> Ep 5 preserves startedAt; Ep 12 sets completedAt only
+  const oldStart = { year: 2025, month: 1, day: 10 };
+  await useCase.execute({
+    media: seriesMedia,
+    episode: 5,
+    usernameOrId: 1,
+    listEntry: {
+      mediaId: 700,
+      progress: 4,
+      status: 'CURRENT',
+      startedAt: oldStart,
+      media: seriesMedia,
+    },
+  });
+  assert.equal(calls[1].dates, undefined);
+
+  await useCase.execute({
+    media: seriesMedia,
+    episode: 12,
+    usernameOrId: 1,
+    listEntry: {
+      mediaId: 700,
+      progress: 11,
+      status: 'CURRENT',
+      startedAt: oldStart,
+      media: seriesMedia,
+    },
+  });
+  assert.deepEqual(calls[2].dates, { completedAt: today });
+
+  // 3. New Movie (1 episode) -> sets BOTH startedAt & completedAt
+  await useCase.execute({
+    media: movieMedia,
+    episode: 1,
+    usernameOrId: 1,
+  });
+  assert.deepEqual(calls[3].dates, { startedAt: today, completedAt: today });
+  assert.equal(calls[3].status, 'COMPLETED');
+
+  // 4. REPEATING overwrites startedAt at start (Ep 1) and completedAt at end (Ep 12), plus both on Movie
+  const oldComplete = { year: 2025, month: 2, day: 1 };
+  await useCase.execute({
+    media: seriesMedia,
+    episode: 1,
+    usernameOrId: 1,
+    listEntry: {
+      mediaId: 700,
+      progress: 12,
+      status: 'REPEATING',
+      startedAt: oldStart,
+      completedAt: oldComplete,
+      media: seriesMedia,
+    },
+  });
+  assert.deepEqual(calls[4].dates, { startedAt: today });
+
+  await useCase.execute({
+    media: seriesMedia,
+    episode: 5,
+    usernameOrId: 1,
+    listEntry: {
+      mediaId: 700,
+      progress: 4,
+      status: 'REPEATING',
+      startedAt: today,
+      completedAt: oldComplete,
+      media: seriesMedia,
+    },
+  });
+  assert.equal(calls[5].dates, undefined);
+
+  await useCase.execute({
+    media: seriesMedia,
+    episode: 12,
+    usernameOrId: 1,
+    listEntry: {
+      mediaId: 700,
+      progress: 11,
+      status: 'REPEATING',
+      startedAt: today,
+      completedAt: oldComplete,
+      media: seriesMedia,
+    },
+  });
+  assert.deepEqual(calls[6].dates, { completedAt: today });
+
+  await useCase.execute({
+    media: movieMedia,
+    episode: 1,
+    usernameOrId: 1,
+    listEntry: {
+      mediaId: 701,
+      progress: 1,
+      status: 'REPEATING',
+      startedAt: oldStart,
+      completedAt: oldComplete,
+      media: movieMedia,
+    },
+  });
+  assert.deepEqual(calls[7].dates, { startedAt: today, completedAt: today });
 });

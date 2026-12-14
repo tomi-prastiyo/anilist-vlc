@@ -2,6 +2,7 @@ import { IAnimeClient } from '../../domain';
 import { TtlCache } from '../../infrastructure/cache/TtlCache';
 import { CACHE_TTL_MS, DEFAULTS } from '../../shared/constants';
 import {
+  FuzzyDate,
   MediaFormat,
   MediaInfo,
   MediaListStatus,
@@ -103,6 +104,8 @@ export class MediaResolverService {
     media: MediaInfo,
     progress: number,
     status: MediaListStatus,
+    startedAt?: FuzzyDate,
+    completedAt?: FuzzyDate,
   ): void {
     if (!usernameOrId) return;
     const cacheKey = String(usernameOrId);
@@ -111,12 +114,20 @@ export class MediaResolverService {
 
     const index = current.findIndex((entry) => entry.mediaId === media.id);
     if (index !== -1) {
-      current[index] = { ...current[index], progress, status };
+      current[index] = {
+        ...current[index],
+        progress,
+        status,
+        ...(startedAt ? { startedAt } : {}),
+        ...(completedAt ? { completedAt } : {}),
+      };
     } else {
       current.unshift({
         mediaId: media.id,
         progress,
         status,
+        ...(startedAt ? { startedAt } : {}),
+        ...(completedAt ? { completedAt } : {}),
         media,
       });
     }
