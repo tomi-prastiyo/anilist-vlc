@@ -2,23 +2,23 @@ const SITES = [
   { key: 'bilibili', title: 'Bilibili (bstation)', subtitle: 'bilibili.tv' },
   { key: 'crunchyroll', title: 'Crunchyroll', subtitle: 'crunchyroll.com' },
   { key: 'youtube', title: 'YouTube (Muse / Ani-One)', subtitle: 'youtube.com' },
+  {
+    key: 'disneyplus',
+    title: 'Disney+ / Hotstar',
+    subtitle: 'disneyplus.com / hotstar.com',
+  },
 ];
 
-const DEFAULT_PORT = 47392;
-
-function normalizeHost(input) {
-  return String(input || '')
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '')
-    .replace(/^\*\./, '')
-    .replace(/^www\./, '');
-}
-
-function isValidHost(host) {
-  return /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host);
-}
+const {
+  DEFAULT_PORT,
+  IFRAME_ORIGINS,
+  normalizeHost,
+  isValidHost,
+  isBuiltInHost,
+  buildHostOrigins,
+  matchesHostOrigins,
+  hasAllIframeOrigins,
+} = globalThis.AniListHostUtils;
 
 function notifyBackgroundSync() {
   chrome.runtime.sendMessage({ type: 'SYNC_CUSTOM_SITES' }, () => {
@@ -119,7 +119,18 @@ function renderCustomSites(sites) {
 
 function refreshDesktopStatus() {
   const badge = document.getElementById('desktop-status');
+  const footer = document.querySelector('.footer');
   chrome.runtime.sendMessage({ type: 'CHECK_HEALTH' }, (response) => {
+    const syncInfo = response?.lastSync;
+    if (footer) {
+      if (syncInfo?.title) {
+        const epText = syncInfo.episode ? ` (Ep ${syncInfo.episode})` : '';
+        footer.textContent = `Syncing (${syncInfo.source}): ${syncInfo.title}${epText}`;
+      } else {
+        footer.textContent = 'Keep AniList VLC Sync running in the background.';
+      }
+    }
+
     if (chrome.runtime.lastError || !response?.online) {
       badge.className = 'status-pill offline';
       badge.textContent = 'Desktop Offline';
@@ -145,6 +156,13 @@ document.addEventListener('DOMContentLoaded', () => {
   ];
 
   let currentSites = [];
+  let grantedOrigins = [];
+
+  function refreshGrantedOrigins() {
+    chrome.permissions.getAll((perms) => {
+      grantedOrigins = Array.isArray(perms?.origins) ? perms.origins : [];
+    });
+  }
 
   function showError(msg) {
     if (!msg) {
@@ -156,6 +174,68 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  function persistCustomHost(host) {
+    chrome.storage.local.get(['custom_sites'], (res) => {
+      const existing = Array.isArray(res?.custom_sites) ? res.custom_sites : [];
+      const merged = existing.some((s) => normalizeHost(s?.host) === host)
+        ? existing
+        : [...existing, { host, enabled: true }];
+
+      currentSites = merged;
+      chrome.storage.local.set({ custom_sites: merged }, () => {
+        chrome.storage.local.remove(['pending_custom_host']);
+        hostInput.value = '';
+        renderCustomSites(currentSites);
+        notifyBackgroundSync();
+      });
+    });
+  }
+
+  function handleAddCustomHost() {
+    const host = normalizeHost(hostInput.value);
+    showError('');
+    if (!isValidHost(host)) {
+      showError('Enter a valid domain like animepahe.pw');
+      return;
+    }
+    if (isBuiltInHost(host)) {
+      showError(`${host} is already a built-in site above.`);
+      return;
+    }
+    if (currentSites.some((s) => normalizeHost(s?.host) === host)) {
+      showError(`${host} is already in your list.`);
+      return;
+    }
+
+    if (matchesHostOrigins(grantedOrigins, host)) {
+      persistCustomHost(host);
+      return;
+    }
+
+    const origins = buildHostOrigins(host);
+    chrome.storage.local.set({
+      pending_custom_host: { host, requestedAt: Date.now() },
+    });
+
+    chrome.permissions.request({ origins }, (granted) => {
+      const errMsg = chrome.runtime.lastError?.message;
+      if (!granted) {
+        chrome.storage.local.remove(['pending_custom_host']);
+        showError(
+          errMsg
+            ? `Permission error: ${errMsg}`
+            : 'Permission was denied for this domain.',
+        );
+        return;
+      }
+
+      refreshGrantedOrigins();
+      persistCustomHost(host);
+    });
+  }
+
+  refreshGrantedOrigins();
+
   chrome.storage.local.get(keys, (result) => {
     renderBuiltInSites(result);
     currentSites = Array.isArray(result.custom_sites) ? result.custom_sites : [];
@@ -165,38 +245,31 @@ document.addEventListener('DOMContentLoaded', () => {
     refreshDesktopStatus();
   });
 
-  addBtn.addEventListener('click', () => {
-    const host = normalizeHost(hostInput.value);
-    showError('');
-    if (!isValidHost(host)) {
-      showError('Enter a valid domain like animepahe.pw');
-      return;
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    if ('custom_sites' in changes) {
+      currentSites = Array.isArray(changes.custom_sites.newValue)
+        ? changes.custom_sites.newValue
+        : [];
+      renderCustomSites(currentSites);
     }
-    if (currentSites.some((s) => s.host === host)) {
-      showError(`${host} is already in your list.`);
-      return;
+    if ('enable_iframe_players' in changes) {
+      iframeToggle.checked = Boolean(changes.enable_iframe_players.newValue);
     }
+  });
 
-    chrome.permissions.request(
-      { origins: [`*://${host}/*`, `*://*.${host}/*`] },
-      (granted) => {
-        if (!granted) {
-          showError('Permission was denied for this domain.');
-          return;
-        }
-        currentSites = [...currentSites, { host, enabled: true }];
-        chrome.storage.local.set({ custom_sites: currentSites }, () => {
-          hostInput.value = '';
-          renderCustomSites(currentSites);
-          notifyBackgroundSync();
-        });
-      },
-    );
+  addBtn.addEventListener('click', handleAddCustomHost);
+  hostInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleAddCustomHost();
+    }
   });
 
   iframeToggle.addEventListener('change', () => {
     showError('');
     if (!iframeToggle.checked) {
+      chrome.storage.local.remove(['pending_iframe_players']);
       chrome.storage.local.set(
         { enable_iframe_players: false },
         notifyBackgroundSync,
@@ -204,20 +277,38 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    chrome.permissions.request(
-      { origins: ['https://*/*', 'http://*/*'] },
-      (granted) => {
-        if (!granted) {
-          iframeToggle.checked = false;
-          showError('Iframe player permission was denied.');
-          return;
-        }
-        chrome.storage.local.set(
-          { enable_iframe_players: true },
-          notifyBackgroundSync,
+    if (hasAllIframeOrigins(grantedOrigins)) {
+      chrome.storage.local.set(
+        { enable_iframe_players: true },
+        notifyBackgroundSync,
+      );
+      return;
+    }
+
+    chrome.storage.local.set({
+      pending_iframe_players: { requestedAt: Date.now() },
+    });
+
+    chrome.permissions.request({ origins: IFRAME_ORIGINS }, (granted) => {
+      const errMsg = chrome.runtime.lastError?.message;
+      if (!granted) {
+        chrome.storage.local.remove(['pending_iframe_players']);
+        iframeToggle.checked = false;
+        showError(
+          errMsg
+            ? `Iframe permission error: ${errMsg}`
+            : 'Iframe player permission was denied.',
         );
-      },
-    );
+        return;
+      }
+
+      refreshGrantedOrigins();
+      chrome.storage.local.remove(['pending_iframe_players']);
+      chrome.storage.local.set(
+        { enable_iframe_players: true },
+        notifyBackgroundSync,
+      );
+    });
   });
 
   portInput.addEventListener('change', () => {

@@ -9,6 +9,7 @@ import {
   MonitorPlay,
   RefreshCw,
 } from 'lucide-react';
+import { formatSourceLabel } from '../../shared';
 import type { AppSnapshot } from '../../shared';
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { AniListIcon } from '../../components/ui/AniListIcon';
@@ -160,9 +161,11 @@ export function DashboardView({
             badgeLabel={
               !health.discord.enabled
                 ? 'Disabled'
-                : health.discord.status === 'online'
-                  ? 'Active'
-                  : 'Waiting'
+                : health.discord.status === 'unconfigured'
+                  ? 'Not Set'
+                  : health.discord.status === 'online'
+                    ? 'Active'
+                    : 'Waiting'
             }
             icon={<MessageSquare size={18} />}
           />
@@ -230,7 +233,7 @@ export function DashboardView({
                   {item.title} — Ep {item.episode}
                 </span>
                 <span className="history-row-meta">
-                  {item.status} · {item.source} ·{' '}
+                  {item.status} · {formatSourceLabel(item.source) || item.source} ·{' '}
                   {new Date(item.syncedAt).toLocaleTimeString([], {
                     hour: '2-digit',
                     minute: '2-digit',

@@ -1,7 +1,9 @@
 import {
   AuthProfile,
+  FuzzyDate,
   MediaInfo,
   MediaListStatus,
+  SaveProgressDates,
   UserMediaListEntry,
 } from '../entities';
 
@@ -17,5 +19,12 @@ export interface IAnimeClient {
     mediaId: number,
     progress: number,
     status?: MediaListStatus,
-  ): Promise<{ mediaId: number; progress: number; status: MediaListStatus }>;
+    dates?: SaveProgressDates,
+  ): Promise<{
+    mediaId: number;
+    progress: number;
+    status: MediaListStatus;
+    startedAt?: FuzzyDate;
+    completedAt?: FuzzyDate;
+  }>;
 }

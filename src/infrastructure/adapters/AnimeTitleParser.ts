@@ -10,7 +10,8 @@ const VIDEO_EXT_REGEX = /\.(mkv|mp4|avi|webm|mov|flv|m4v)$/i;
  */
 export class AnimeTitleParser implements ITitleParser {
   parse(rawTitle: string, episodeHint?: string): ParsedTitle {
-    let cleaned = this.sanitize(rawTitle);
+    const year = this.extractYear(rawTitle);
+    const cleaned = this.sanitize(rawTitle);
     const season = this.extractSeason(cleaned);
 
     if (episodeHint !== undefined && episodeHint !== '') {
@@ -20,6 +21,7 @@ export class AnimeTitleParser implements ITitleParser {
           title: this.finalCleanup(cleaned),
           episode: hintNum,
           season,
+          ...(year !== null ? { year } : {}),
         };
       }
     }
@@ -29,7 +31,22 @@ export class AnimeTitleParser implements ITitleParser {
       title: this.finalCleanup(title),
       episode,
       season: season ?? detectedSeason,
+      ...(year !== null ? { year } : {}),
     };
+  }
+
+  private extractYear(raw: string): number | null {
+    const parenMatch = raw.match(/\((19\d{2}|20\d{2})\)/);
+    if (parenMatch) {
+      return parseInt(parenMatch[1], 10);
+    }
+    const inlineMatch = raw.match(
+      /\s+\b(19\d{2}|20\d{2})\b(?=\s+-|\s+(?:Episode|Ep\.?|E)\s*\d|\s*$)/i,
+    );
+    if (inlineMatch) {
+      return parseInt(inlineMatch[1], 10);
+    }
+    return null;
   }
 
   private sanitize(raw: string): string {
@@ -62,6 +79,7 @@ export class AnimeTitleParser implements ITitleParser {
   private extractSeason(text: string): number | null {
     const seasonMatch =
       text.match(/\b(?:Season|Musim)\s*(\d{1,2})\b/i) ??
+      text.match(/\b[SM](\d{1,2})\s*[:.\-\s]*E\d{1,4}\b/i) ??
       text.match(/\bS(\d{1,2})\b/i) ??
       text.match(/\b(\d{1,2})x\d{1,4}\b/i);
 
@@ -99,6 +117,22 @@ export class AnimeTitleParser implements ITitleParser {
       if (epNum > 0) {
         return {
           title: text.slice(0, sxeMatch.index).trim(),
+          episode: epNum,
+          detectedSeason: seasonNum > 0 ? seasonNum : null,
+        };
+      }
+    }
+
+    // 1b. Compact Season+Episode format (e.g., "S1:E5", "S02E04", "M1 E12")
+    const seMatch = text.match(
+      /(?:\s*[-|]\s*)?\b[SM](\d{1,2})\s*[:.\-\s]*E(\d{1,4})\b/i,
+    );
+    if (seMatch && seMatch.index !== undefined) {
+      const seasonNum = parseInt(seMatch[1], 10);
+      const epNum = parseInt(seMatch[2], 10);
+      if (epNum > 0) {
+        return {
+          title: text.slice(0, seMatch.index).trim(),
           episode: epNum,
           detectedSeason: seasonNum > 0 ? seasonNum : null,
         };

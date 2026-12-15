@@ -10,6 +10,7 @@ import {
   AppSettings,
   AppSnapshot,
   AuthProfile,
+  MediaInfo,
   NowPlayingState,
   PlaybackStatus,
   RateLimitInfo,
@@ -44,6 +45,7 @@ export class SyncOrchestrator {
   private currentPlayback: PlaybackStatus | null = null;
   private currentEpisodeNum: number | null = null;
   private currentParsedTitle = '';
+  private currentYear: number | undefined = undefined;
   private currentSyncStatus: SyncStatus = 'idle';
   private currentSyncMessage: string | undefined;
   private autoSyncAttempted = false;
@@ -102,16 +104,14 @@ export class SyncOrchestrator {
       throw new Error('Please sign in to AniList before syncing.');
     }
 
-    if (this.currentEpisodeNum === null) {
-      throw new Error('Could not detect an episode number for this title.');
-    }
-
     const resolved =
       this.currentResolved ??
       (await this.deps.mediaResolver.resolve(
         this.currentParsedTitle,
         profile.userId || profile.username,
         this.currentEpisodeNum,
+        this.currentPlayback.length,
+        this.currentYear,
       ));
 
     if (!resolved) {
@@ -120,11 +120,20 @@ export class SyncOrchestrator {
       );
     }
 
+    const effectiveEpisode = this.resolveEffectiveEpisode(
+      this.currentEpisodeNum,
+      resolved.media,
+    );
+    if (effectiveEpisode === null) {
+      throw new Error('Could not detect an episode number for this title.');
+    }
+
     this.currentResolved = resolved;
+    this.currentEpisodeNum = effectiveEpisode;
 
     const result = await this.deps.syncProgress.execute({
       media: resolved.media,
-      episode: this.currentEpisodeNum,
+      episode: effectiveEpisode,
       usernameOrId: profile.userId || profile.username,
       listEntry: resolved.listEntry,
       force: true,
@@ -157,7 +166,12 @@ export class SyncOrchestrator {
       );
       const settings = this.deps.getSettings();
       const profile = this.getAuthProfile(settings);
-      const episodeKey = `${parsed.title.toLowerCase()}::${parsed.episode ?? ''}`;
+      const durationBucket =
+        playback.length >= DEFAULTS.MOVIE_DURATION_THRESHOLD_SECONDS
+          ? `long-${Math.round(playback.length / 900)}`
+          : 'std';
+      const authKey = profile ? String(profile.userId || profile.username) : '';
+      const episodeKey = `${parsed.title.toLowerCase()}::${parsed.episode ?? ''}::${durationBucket}::${parsed.year ?? ''}::${authKey}`;
 
       if (episodeKey !== this.currentEpisodeKey) {
         this.currentEpisodeKey = episodeKey;
@@ -170,7 +184,7 @@ export class SyncOrchestrator {
         this.currentSyncMessage = undefined;
 
         logger.info(
-          `[Orchestrator] Detected (${playback.source}): "${parsed.title}"${parsed.episode ? ` Ep ${parsed.episode}` : ''}`,
+          `[Orchestrator] Detected (${playback.source}): "${parsed.title}"${parsed.year ? ` (${parsed.year})` : ''}${parsed.episode ? ` Ep ${parsed.episode}` : ''}`,
         );
 
         if (parsed.title) {
@@ -179,6 +193,8 @@ export class SyncOrchestrator {
               parsed.title,
               profile ? profile.userId || profile.username : undefined,
               parsed.episode,
+              playback.length,
+              parsed.year,
             )
             .catch((err) => {
               logger.warn(
@@ -189,9 +205,22 @@ export class SyncOrchestrator {
         }
       }
 
+      const effectiveEpisode = this.resolveEffectiveEpisode(
+        parsed.episode,
+        this.currentResolved?.media,
+      );
+      if (
+        this.currentSyncStatus === 'idle' &&
+        effectiveEpisode !== null &&
+        settings.anilist.accessToken
+      ) {
+        this.currentSyncStatus = 'pending';
+      }
+
       this.currentPlayback = playback;
       this.currentParsedTitle = parsed.title;
-      this.currentEpisodeNum = parsed.episode;
+      this.currentEpisodeNum = effectiveEpisode;
+      this.currentYear = parsed.year;
 
       // Update Discord Presence (diff-guarded inside adapter)
       const activity = this.deps.buildPresence.build({
@@ -205,7 +234,7 @@ export class SyncOrchestrator {
       // Auto-sync AniList when playback crosses configured threshold
       if (
         !this.autoSyncAttempted &&
-        parsed.episode !== null &&
+        effectiveEpisode !== null &&
         this.currentResolved &&
         settings.anilist.accessToken &&
         profile &&
@@ -219,7 +248,7 @@ export class SyncOrchestrator {
         try {
           const result = await this.deps.syncProgress.execute({
             media: this.currentResolved.media,
-            episode: parsed.episode,
+            episode: effectiveEpisode,
             usernameOrId: profile.userId || profile.username,
             listEntry: this.currentResolved.listEntry,
           });
@@ -240,7 +269,7 @@ export class SyncOrchestrator {
         source: playback.source,
         rawTitle: playback.rawTitle,
         parsedTitle: parsed.title,
-        episode: parsed.episode,
+        episode: effectiveEpisode,
         time: playback.time,
         length: playback.length,
         state: playback.state,
@@ -286,6 +315,9 @@ export class SyncOrchestrator {
     } else if (result.skipped) {
       this.currentSyncStatus = 'skipped';
       this.currentSyncMessage = result.reason;
+      logger.info(
+        `[Orchestrator] Skipped "${result.title}" Ep ${result.episode}: ${result.reason || 'Already up to date'}`,
+      );
     }
 
     if (this.nowPlaying) {
@@ -297,6 +329,17 @@ export class SyncOrchestrator {
     }
   }
 
+  private resolveEffectiveEpisode(
+    parsedEpisode: number | null,
+    media?: MediaInfo,
+  ): number | null {
+    if (parsedEpisode !== null) return parsedEpisode;
+    if (media?.format === 'MOVIE' || media?.episodes === 1) {
+      return 1;
+    }
+    return null;
+  }
+
   private resetPlaybackTracking(): void {
     this.nowPlaying = null;
     this.currentPlayback = null;
@@ -304,6 +347,7 @@ export class SyncOrchestrator {
     this.currentResolved = null;
     this.currentEpisodeNum = null;
     this.currentParsedTitle = '';
+    this.currentYear = undefined;
     this.currentSyncStatus = 'idle';
     this.currentSyncMessage = undefined;
     this.autoSyncAttempted = false;

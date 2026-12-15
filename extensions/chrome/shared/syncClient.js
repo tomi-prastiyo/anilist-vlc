@@ -16,6 +16,101 @@
     }
   }
 
+  function queryDeepAll(selector, root = document) {
+    const results = [];
+    const visited = new Set();
+
+    function visit(current) {
+      if (!current || visited.has(current) || !current.querySelectorAll) return;
+      visited.add(current);
+
+      for (const el of current.querySelectorAll(selector)) {
+        results.push(el);
+      }
+
+      for (const el of current.querySelectorAll('*')) {
+        if (el.shadowRoot && !visited.has(el.shadowRoot)) {
+          visit(el.shadowRoot);
+        }
+        if (el.tagName === 'IFRAME') {
+          try {
+            if (el.contentDocument && !visited.has(el.contentDocument)) {
+              visit(el.contentDocument);
+            }
+          } catch {
+            // Ignore cross-origin iframes
+          }
+        }
+      }
+    }
+
+    visit(root);
+    return results;
+  }
+
+  function isBufferWindowVideo(video) {
+    if (!video) return true;
+    if (!Number.isFinite(video.duration)) return true;
+    if (
+      video.duration > 0 &&
+      video.duration < 600 &&
+      video.duration - Number(video.currentTime || 0) < 45
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function getVideoDuration(video) {
+    if (!video) return 0;
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+      return Math.floor(video.duration);
+    }
+    try {
+      if (video.seekable && video.seekable.length > 0) {
+        const end = video.seekable.end(video.seekable.length - 1);
+        if (Number.isFinite(end) && end > 0) {
+          return Math.floor(end);
+        }
+      }
+    } catch {
+      // Ignore seekable read errors
+    }
+    return 0;
+  }
+
+  function findActiveVideo(root = document) {
+    const videos = queryDeepAll('video', root).filter(
+      (v) => getVideoDuration(v) > 0 || (!v.paused && v.currentTime > 0),
+    );
+    if (videos.length === 0) return null;
+
+    const byDurationDesc = (a, b) => getVideoDuration(b) - getVideoDuration(a);
+    const playingLong = videos
+      .filter((v) => !v.paused && getVideoDuration(v) >= 60)
+      .sort(byDurationDesc);
+    if (playingLong.length > 0) return playingLong[0];
+
+    const playingAny = videos.filter((v) => !v.paused).sort(byDurationDesc);
+    if (playingAny.length > 0) return playingAny[0];
+
+    return (
+      videos.filter((v) => getVideoDuration(v) > 0).sort(byDurationDesc)[0] ||
+      videos[0]
+    );
+  }
+
+  function firstDeepText(selectors, root = document) {
+    for (const selector of selectors) {
+      const matches = queryDeepAll(selector, root);
+      for (const el of matches) {
+        const text = el?.textContent?.trim();
+        if (text) return text;
+      }
+    }
+    return '';
+  }
+
   function bindVideoEvents(video, shouldSend, onEvent) {
     if (video.__aniListBound) return;
     video.__aniListBound = true;
@@ -46,30 +141,42 @@
     }
 
     function emitFromVideo(video) {
-      const length = Math.floor(video.duration || 0);
-      if (length <= 0) return;
-
-      const extracted = extract(video);
+      const fallbackLength = getVideoDuration(video);
+      const extracted = extract(video, fallbackLength);
       if (!extracted || !extracted.title) return;
+
+      const hasLengthOverride = typeof extracted.length === 'number';
+      const hasTimeOverride = typeof extracted.time === 'number';
+      const finalLength = hasLengthOverride
+        ? Math.max(0, Math.floor(extracted.length))
+        : fallbackLength;
+      const finalTime = hasTimeOverride
+        ? Math.max(0, Math.floor(extracted.time))
+        : Math.floor(video.currentTime || 0);
+
+      if (!hasLengthOverride && finalLength <= 0) return;
 
       sendMessage('SYNC_DATA', {
         source,
         title: extracted.title,
         episode: extracted.episode || '',
-        length,
-        time: Math.floor(video.currentTime || 0),
+        length: finalLength,
+        time: finalTime,
         state: video.paused ? 'paused' : 'playing',
       });
     }
 
-    setInterval(() => {
+    function runTick() {
       if (!enabled) return;
-      const video = document.querySelector('video');
+      const video = findActiveVideo(document);
       if (!video) return;
 
       bindVideoEvents(video, () => enabled, emitFromVideo);
       emitFromVideo(video);
-    }, HEARTBEAT_MS);
+    }
+
+    setInterval(runTick, HEARTBEAT_MS);
+    setTimeout(runTick, 1000);
   }
 
   function startMetaTracker({ source, extract, isEnabled }) {
@@ -108,7 +215,7 @@
     if (window.top === window.self) return;
 
     function emitPlayback(video) {
-      const length = Math.floor(video.duration || 0);
+      const length = getVideoDuration(video);
       if (length <= 0) return;
 
       sendMessage('FRAME_PLAYBACK', {
@@ -119,7 +226,7 @@
     }
 
     setInterval(() => {
-      const video = document.querySelector('video');
+      const video = findActiveVideo(document);
       if (!video) return;
       bindVideoEvents(video, () => true, emitPlayback);
       emitPlayback(video);
@@ -127,6 +234,13 @@
   }
 
   window.AniListWebSync = {
+    sendMessage,
+    bindVideoEvents,
+    queryDeepAll,
+    getVideoDuration,
+    isBufferWindowVideo,
+    findActiveVideo,
+    firstDeepText,
     startTracker,
     startMetaTracker,
     startFramePlayerTracker,

@@ -6,9 +6,11 @@ import {
 import {
   AnimeReleaseStatus,
   AuthProfile,
+  FuzzyDate,
   MediaFormat,
   MediaInfo,
   MediaListStatus,
+  SaveProgressDates,
   UserMediaListEntry,
 } from '../../shared/types';
 import { logger } from '../logger';
@@ -21,6 +23,7 @@ const MEDIA_FIELDS = `
   synonyms
   coverImage { large }
   episodes
+  duration
   format
   genres
   averageScore
@@ -35,6 +38,7 @@ interface RawMedia {
   synonyms?: string[] | null;
   coverImage?: { large?: string | null } | null;
   episodes?: number | null;
+  duration?: number | null;
   format?: string | null;
   genres?: string[] | null;
   averageScore?: number | null;
@@ -56,6 +60,7 @@ function mapMedia(raw: RawMedia): MediaInfo {
     synonyms: raw.synonyms ?? undefined,
     coverImage: raw.coverImage?.large ?? undefined,
     episodes: raw.episodes ?? undefined,
+    duration: raw.duration ?? undefined,
     format: (raw.format as MediaFormat) ?? undefined,
     genres: raw.genres ?? undefined,
     averageScore: raw.averageScore ?? undefined,
@@ -185,6 +190,8 @@ export class AniListClient implements IAnimeClient {
                 mediaId
                 progress
                 status
+                startedAt { year month day }
+                completedAt { year month day }
                 media { ${MEDIA_FIELDS} }
               }
             }
@@ -199,6 +206,8 @@ export class AniListClient implements IAnimeClient {
                 mediaId
                 progress
                 status
+                startedAt { year month day }
+                completedAt { year month day }
                 media { ${MEDIA_FIELDS} }
               }
             }
@@ -217,6 +226,8 @@ export class AniListClient implements IAnimeClient {
             mediaId: number;
             progress: number;
             status: MediaListStatus;
+            startedAt?: FuzzyDate | null;
+            completedAt?: FuzzyDate | null;
             media: RawMedia;
           }>;
         }>;
@@ -244,6 +255,8 @@ export class AniListClient implements IAnimeClient {
             mediaId: item.mediaId,
             progress: item.progress,
             status: item.status,
+            startedAt: item.startedAt ?? undefined,
+            completedAt: item.completedAt ?? undefined,
             media: mapMedia(item.media),
           });
         }
@@ -277,38 +290,63 @@ export class AniListClient implements IAnimeClient {
     mediaId: number,
     progress: number,
     status?: MediaListStatus,
-  ): Promise<{ mediaId: number; progress: number; status: MediaListStatus }> {
-    const graphql = status
-      ? `
-        mutation ($mediaId: Int, $progress: Int, $status: MediaListStatus) {
-          SaveMediaListEntry(mediaId: $mediaId, progress: $progress, status: $status) {
-            mediaId
-            progress
-            status
-          }
-        }
-      `
-      : `
-        mutation ($mediaId: Int, $progress: Int) {
-          SaveMediaListEntry(mediaId: $mediaId, progress: $progress) {
-            mediaId
-            progress
-            status
-          }
-        }
-      `;
-
+    dates?: SaveProgressDates,
+  ): Promise<{
+    mediaId: number;
+    progress: number;
+    status: MediaListStatus;
+    startedAt?: FuzzyDate;
+    completedAt?: FuzzyDate;
+  }> {
+    const varDefs = ['$mediaId: Int', '$progress: Int'];
+    const fieldArgs = ['mediaId: $mediaId', 'progress: $progress'];
     const variables: Record<string, unknown> = { mediaId, progress };
-    if (status) variables.status = status;
+
+    if (status) {
+      varDefs.push('$status: MediaListStatus');
+      fieldArgs.push('status: $status');
+      variables.status = status;
+    }
+    if (dates?.startedAt) {
+      varDefs.push('$startedAt: FuzzyDateInput');
+      fieldArgs.push('startedAt: $startedAt');
+      variables.startedAt = dates.startedAt;
+    }
+    if (dates?.completedAt) {
+      varDefs.push('$completedAt: FuzzyDateInput');
+      fieldArgs.push('completedAt: $completedAt');
+      variables.completedAt = dates.completedAt;
+    }
+
+    const graphql = `
+      mutation (${varDefs.join(', ')}) {
+        SaveMediaListEntry(${fieldArgs.join(', ')}) {
+          mediaId
+          progress
+          status
+          startedAt { year month day }
+          completedAt { year month day }
+        }
+      }
+    `;
 
     const data = await this.query<{
       SaveMediaListEntry: {
         mediaId: number;
         progress: number;
         status: MediaListStatus;
+        startedAt?: FuzzyDate | null;
+        completedAt?: FuzzyDate | null;
       };
     }>(graphql, variables, { authenticated: true });
 
-    return data.SaveMediaListEntry;
+    const entry = data.SaveMediaListEntry;
+    return {
+      mediaId: entry.mediaId,
+      progress: entry.progress,
+      status: entry.status,
+      startedAt: entry.startedAt ?? undefined,
+      completedAt: entry.completedAt ?? undefined,
+    };
   }
 }

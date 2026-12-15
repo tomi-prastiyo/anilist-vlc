@@ -1,4 +1,5 @@
 import { Film, RefreshCw } from 'lucide-react';
+import { formatClock, formatSourceLabel } from '../../shared';
 import type { NowPlayingState } from '../../shared';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
@@ -10,17 +11,6 @@ interface NowPlayingCardProps {
   authenticated: boolean;
   syncing: boolean;
   onManualSync: () => void;
-}
-
-function formatDuration(totalSeconds: number): string {
-  const safe = Math.max(0, Math.floor(totalSeconds));
-  const hours = Math.floor(safe / 3600);
-  const minutes = Math.floor((safe % 3600) / 60);
-  const seconds = safe % 60;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return hours > 0
-    ? `${hours}:${pad(minutes)}:${pad(seconds)}`
-    : `${pad(minutes)}:${pad(seconds)}`;
 }
 
 const SYNC_BADGE_MAP = {
@@ -46,7 +36,8 @@ export function NowPlayingCard({
       >
         <p className="ui-card-subtitle">
           Play an anime episode in VLC Media Player or on Crunchyroll, Bilibili,
-          or YouTube (Muse / Ani-One) to start tracking.
+          Disney+ / Hotstar, YouTube (Muse / Ani-One), or any custom site to
+          start tracking.
         </p>
       </Card>
     );
@@ -55,6 +46,9 @@ export function NowPlayingCard({
   const badge = SYNC_BADGE_MAP[nowPlaying.syncStatus];
   const totalEpisodes = nowPlaying.media?.episodes;
   const title = nowPlaying.media?.title || nowPlaying.parsedTitle;
+  const isMovie = nowPlaying.media?.format === 'MOVIE';
+  const sourceLabel = formatSourceLabel(nowPlaying.source) || nowPlaying.source;
+  const hasKnownDuration = nowPlaying.length > 0;
 
   return (
     <Card
@@ -81,11 +75,13 @@ export function NowPlayingCard({
           </div>
 
           <div className="now-playing-meta">
-            <span className="source-chip">{nowPlaying.source}</span>
+            <span className="source-chip">{sourceLabel}</span>
             <span>
-              {nowPlaying.episode !== null
-                ? `Episode ${nowPlaying.episode}${totalEpisodes ? ` / ${totalEpisodes}` : ''}`
-                : 'Episode unknown'}
+              {isMovie
+                ? 'Movie'
+                : nowPlaying.episode !== null
+                  ? `Episode ${nowPlaying.episode}${totalEpisodes ? ` / ${totalEpisodes}` : ''}`
+                  : 'Episode unknown'}
             </span>
             <span>·</span>
             <span>
@@ -94,11 +90,13 @@ export function NowPlayingCard({
           </div>
 
           <ProgressBar
-            value={nowPlaying.time}
-            max={nowPlaying.length || 1}
+            value={hasKnownDuration ? nowPlaying.time : 0}
+            max={hasKnownDuration ? nowPlaying.length : 1}
             tone={nowPlaying.syncStatus === 'synced' ? 'success' : 'accent'}
-            label={formatDuration(nowPlaying.time)}
-            rightLabel={formatDuration(nowPlaying.length)}
+            label={hasKnownDuration ? formatClock(nowPlaying.time) : '--:--'}
+            rightLabel={
+              hasKnownDuration ? formatClock(nowPlaying.length) : '--:--'
+            }
           />
 
           <div className="row-between">
