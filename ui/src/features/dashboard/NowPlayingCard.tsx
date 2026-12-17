@@ -1,5 +1,5 @@
 import { BookOpen, Film, RefreshCw } from 'lucide-react';
-import hiyoriPortrait from '../../assets/hiyori-shiina.jpg';
+import { HIYORI_ASSETS } from '../../shared/hiyoriTheme';
 import { formatClock, formatSourceLabel } from '../../shared';
 import type { NowPlayingState } from '../../shared';
 import { Button } from '../../components/ui/Button';
@@ -38,11 +38,13 @@ export function NowPlayingCard({
         icon={<Film size={18} />}
       >
         <div className="hiyori-idle-layout">
-          <img
-            src={hiyoriPortrait}
-            alt="Hiyori Shiina"
-            className="hiyori-idle-portrait"
-          />
+          <div className="hiyori-idle-frame">
+            <img
+              src={HIYORI_ASSETS.library}
+              alt="Hiyori Shiina reading in the library"
+              className="hiyori-idle-library-img"
+            />
+          </div>
           <div className="hiyori-idle-content">
             <div className="hiyori-idle-quote">
               <BookOpen size={15} />

@@ -30,7 +30,16 @@ body {
 
 .header {
   padding: 14px 16px;
-  background: var(--surface);
+  background-image:
+    linear-gradient(
+      95deg,
+      rgba(255, 255, 255, 0.94) 0%,
+      rgba(255, 255, 255, 0.86) 58%,
+      rgba(246, 250, 255, 0.54) 100%
+    ),
+    url('../icons/hiyori-sunset.jpg');
+  background-size: cover;
+  background-position: 72% 24%;
   border-bottom: 1px solid var(--border);
 }
 

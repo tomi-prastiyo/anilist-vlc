@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, Check, ExternalLink, KeyRound } from 'lucide-react';
-import hiyoriPortrait from '../../assets/hiyori-shiina.jpg';
+import { HIYORI_ASSETS } from '../../shared/hiyoriTheme';
 import { desktopClient, isDesktopRuntime } from '../../services/desktopClient';
 import type { AppMetadata } from '../../shared';
 import { AniListCredentialsFields } from '../../components/forms/AniListCredentialsFields';
@@ -94,22 +94,25 @@ export function LoginView({
 
   return (
     <div className="login-container">
-      <div className="login-hero">
-        <div className="login-hiyori-wrap">
+      <div className="login-showcase-card">
+        <div className="login-showcase-portrait-wrap">
           <img
-            src={hiyoriPortrait}
+            src={HIYORI_ASSETS.sakura}
             alt="Hiyori Shiina"
-            className="login-hiyori-portrait"
+            className="login-showcase-portrait"
           />
           <span className="login-hiyori-badge" aria-hidden="true">
             <AniListIcon size={15} />
           </span>
         </div>
-        <h2>Connect Your AniList Account</h2>
-        <p>
-          Sign in with one click to automatically sync episodes from VLC and
-          supported anime streaming sites. No Client Secret required.
-        </p>
+        <div className="login-showcase-copy">
+          <span className="theme-tag">Hiyori Shiina Edition</span>
+          <h2>Connect Your AniList Account</h2>
+          <p>
+            Sign in with one click to automatically sync episodes from VLC and
+            supported anime streaming sites. No Client Secret required.
+          </p>
+        </div>
       </div>
 
       <Card

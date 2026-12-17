@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react';
 import { LayoutDashboard, LogOut, Settings } from 'lucide-react';
-import hiyoriPortrait from './assets/hiyori-shiina.jpg';
+import {
+  getHiyoriBackdrop,
+  HIYORI_ASSETS,
+  loadHiyoriBackdrop,
+  saveHiyoriBackdrop,
+  type HiyoriBackdropId,
+} from './shared/hiyoriTheme';
 import { useAppMetadata } from './hooks/useAppMetadata';
 import { useAppSnapshot } from './hooks/useAppSnapshot';
 import { desktopClient, isDesktopRuntime } from './services/desktopClient';
@@ -17,6 +23,16 @@ export function App() {
   const { snapshot, loading, refresh } = useAppSnapshot();
   const [view, setView] = useState<ActiveView>('dashboard');
   const [skippedLogin, setSkippedLogin] = useState(false);
+  const [backdropId, setBackdropId] = useState<HiyoriBackdropId>(() =>
+    loadHiyoriBackdrop(),
+  );
+
+  const activeBackdrop = getHiyoriBackdrop(backdropId);
+
+  const handleSelectBackdrop = (id: HiyoriBackdropId) => {
+    setBackdropId(id);
+    saveHiyoriBackdrop(id);
+  };
 
   const isAuthenticated = Boolean(snapshot?.health.anilist.authenticated);
   const profile = snapshot?.health.anilist.profile;
@@ -51,7 +67,11 @@ export function App() {
   return (
     <div className="app-root">
       <div className="hiyori-backdrop" aria-hidden="true">
-        <img src={hiyoriPortrait} alt="" className="hiyori-backdrop-art" />
+        <img
+          src={activeBackdrop.src}
+          alt=""
+          className={`hiyori-backdrop-art hiyori-backdrop-art--${activeBackdrop.variant}`}
+        />
         <span className="sakura-petal sakura-petal-1" />
         <span className="sakura-petal sakura-petal-2" />
         <span className="sakura-petal sakura-petal-3" />
@@ -65,7 +85,7 @@ export function App() {
           <div className="brand-title">
             <span className="brand-mark">
               <img
-                src={hiyoriPortrait}
+                src={HIYORI_ASSETS.sakura}
                 alt="Hiyori Shiina"
                 className="brand-avatar"
               />
@@ -139,7 +159,11 @@ export function App() {
             }}
           />
         ) : effectiveView === 'settings' ? (
-          <SettingsView metadata={metadata} />
+          <SettingsView
+            metadata={metadata}
+            backdropId={backdropId}
+            onSelectBackdrop={handleSelectBackdrop}
+          />
         ) : (
           <DashboardView
             snapshot={snapshot}
