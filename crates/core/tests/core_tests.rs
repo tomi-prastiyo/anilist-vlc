@@ -166,6 +166,7 @@ fn make_media(id: i64, title: &str) -> MediaInfo {
         id,
         title: title.to_string(),
         english_title: None,
+        native_title: None,
         synonyms: None,
         cover_image: None,
         episodes: None,
@@ -1065,6 +1066,7 @@ fn build_presence_and_formatters_work_with_unicode_safely() {
                 source: "vlc".to_string(),
                 raw_title: long_title.clone(),
                 episode_hint: None,
+                alt_titles: Vec::new(),
                 length: 1440.0,
                 time: 120.0,
                 state: PlaybackState::Playing,
@@ -1114,6 +1116,7 @@ fn build_presence_and_formatters_work_with_unicode_safely() {
                 source: "crunchyroll".to_string(),
                 raw_title: "Frieren".to_string(),
                 episode_hint: None,
+                alt_titles: Vec::new(),
                 length: 1440.0,
                 time: 300.0,
                 state: PlaybackState::Paused,
@@ -1167,6 +1170,7 @@ async fn web_media_player_adapter_accepts_custom_sources_and_shuts_down_cleanly(
     assert_eq!(status.source, "animepahe");
     assert_eq!(status.raw_title, "Solo Leveling");
     assert_eq!(status.episode_hint.as_deref(), Some("12"));
+    assert!(status.alt_titles.is_empty());
 
     let health: Value = client
         .get(format!("http://127.0.0.1:{port}/api/health"))
@@ -1178,6 +1182,45 @@ async fn web_media_player_adapter_accepts_custom_sources_and_shuts_down_cleanly(
         .unwrap();
     assert_eq!(health["ok"], true);
     assert_eq!(health["activeSource"], "animepahe");
+
+    let bili_res = client
+        .post(format!("http://127.0.0.1:{port}/api/sync"))
+        .json(&json!({
+            "source": "bilibili",
+            "title": "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia",
+            "episode": "1",
+            "altTitles": [
+                "  ",
+                "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia",
+                "The World's Strongest Witch",
+                "the world's strongest witch",
+                "世界最強の魔女、始めました。",
+                "Alias 3",
+                "Alias 4",
+                "Alias 5",
+                "Alias 6 (dropped)"
+            ],
+            "length": 1420,
+            "time": 120,
+            "state": "playing"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bili_res.status().as_u16(), 200);
+
+    let bili_status = adapter.get_playback_status().await.unwrap().unwrap();
+    assert_eq!(bili_status.source, "bilibili");
+    assert_eq!(
+        bili_status.alt_titles,
+        vec![
+            "The World's Strongest Witch".to_string(),
+            "世界最強の魔女、始めました。".to_string(),
+            "Alias 3".to_string(),
+            "Alias 4".to_string(),
+            "Alias 5".to_string(),
+        ]
+    );
 
     adapter.stop().await;
 }
@@ -1310,14 +1353,14 @@ async fn anilist_client_batches_multiple_queries_into_single_http_post() {
                         "q0": {
                             "media": [{
                                 "id": 101,
-                                "title": { "romaji": "Food Wars!", "english": "Food Wars!" },
+                                "title": { "romaji": "Food Wars!", "english": "Food Wars!", "native": "食戟のソーマ" },
                                 "format": "TV"
                             }]
                         },
                         "q1": {
                             "media": [{
                                 "id": 101,
-                                "title": { "romaji": "Food Wars!", "english": "Food Wars!" },
+                                "title": { "romaji": "Food Wars!", "english": "Food Wars!", "native": "食戟のソーマ" },
                                 "format": "TV"
                             }, {
                                 "id": 202,
@@ -1352,9 +1395,12 @@ async fn anilist_client_batches_multiple_queries_into_single_http_post() {
     assert_eq!(post_count.load(Ordering::SeqCst), 1);
     let q = last_query.lock().unwrap().clone();
     assert!(q.contains("q0: Page") && q.contains("q1: Page"));
+    assert!(q.contains("native"));
     assert_eq!(results.len(), 2);
     assert_eq!(results[0].id, 101);
+    assert_eq!(results[0].native_title.as_deref(), Some("食戟のソーマ"));
     assert_eq!(results[1].id, 202);
+    assert_eq!(results[1].native_title, None);
 
     server_handle.abort();
 }
@@ -1419,6 +1465,47 @@ async fn config_store_preserves_legacy_json_compatibility_and_atomic_updates() {
         })
         .unwrap();
     assert_eq!(updated.sync.threshold_percent, 75);
+
+    // ConfigStore::new_at must stay isolated from .env / ambient environment variables
+    let fresh_path = tmp.path().join("fresh.json");
+    let fresh = ConfigStore::new_at(fresh_path.clone()).unwrap();
+    let fresh_settings = fresh.get_settings();
+    assert_eq!(
+        fresh_settings.anilist.client_id,
+        AniListEndpoints::DEFAULT_CLIENT_ID
+    );
+    assert!(fresh_settings.anilist.access_token.is_empty());
+    assert!(fresh_settings.anilist.username.is_empty());
+    assert!(fresh_settings.vlc.password.is_empty());
+    assert!(fresh_settings.discord.client_id.is_empty());
+
+    // Clearing access_token / username persists empty strings even when reloaded with use_env = true
+    fresh
+        .update_settings(AppSettingsPatch {
+            anilist: Some(AniListSettingsPatch {
+                access_token: Some("temp_token".to_string()),
+                username: Some("temp_user".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let cleared = fresh
+        .update_settings(AppSettingsPatch {
+            anilist: Some(AniListSettingsPatch {
+                access_token: Some(String::new()),
+                username: Some(String::new()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(cleared.anilist.access_token.is_empty());
+    assert!(cleared.anilist.username.is_empty());
+
+    let reloaded_with_env = ConfigStore::new_at_with_env(fresh_path, true).unwrap();
+    assert!(reloaded_with_env.get_settings().anilist.access_token.is_empty());
+    assert!(reloaded_with_env.get_settings().anilist.username.is_empty());
 }
 
 #[tokio::test]
@@ -1462,6 +1549,7 @@ async fn orchestrator_movie_auto_and_manual_sync_plus_granular_hot_reload() {
                 source: "vlc".to_string(),
                 raw_title: "Seishun Buta Yarou wa Yumemiru Shoujo no Yume o Minai.mkv".to_string(),
                 episode_hint: None,
+                alt_titles: Vec::new(),
                 length: 5400.0,
                 time: *self.time_sec.lock().unwrap(),
                 state: PlaybackState::Playing,
@@ -1815,4 +1903,444 @@ async fn implicit_grant_auth_extracts_tokens_defaults_client_id_and_handles_loca
     assert_eq!(store.get_settings().anilist.access_token, "manual_tok_321");
 
     adapter.stop().await;
+}
+
+#[tokio::test]
+async fn resolver_resolves_localized_bilibili_title_and_rejects_false_fuzzy_matches() {
+    let mut strongest_witch = make_media(211778, "Sekai Saikyou no Majo, Hajimemashita");
+    strongest_witch.english_title = Some("The World's Strongest Witch".to_string());
+    strongest_witch.native_title = Some("世界最強の魔女、始めました".to_string());
+    strongest_witch.format = Some(MediaFormat::Tv);
+    strongest_witch.status = Some(AnimeReleaseStatus::Releasing);
+    strongest_witch.episodes = Some(11);
+    strongest_witch.year = Some(2026);
+
+    let mut rezero = make_media(21355, "Re:Zero kara Hajimeru Isekai Seikatsu");
+    rezero.english_title = Some("Re:ZERO -Starting Life in Another World-".to_string());
+    rezero.format = Some(MediaFormat::Tv);
+    rezero.episodes = Some(25);
+
+    let mut apothecary = make_media(161645, "Kusuriya no Hitorigoto");
+    apothecary.english_title = Some("The Apothecary Diaries".to_string());
+    apothecary.format = Some(MediaFormat::Tv);
+    apothecary.episodes = Some(24);
+
+    let mut world_trigger = make_media(20729, "World Trigger");
+    world_trigger.english_title = Some("World Trigger".to_string());
+    world_trigger.format = Some(MediaFormat::Tv);
+    world_trigger.episodes = Some(73);
+
+    let mut mu_shen_ji = make_media(185721, "Mu Shen Ji");
+    mu_shen_ji.native_title = Some("牧神记".to_string());
+    mu_shen_ji.format = Some(MediaFormat::Ona);
+
+    let mut mu_shen_ji_5 = make_media(220171, "Mu Shen Ji 5");
+    mu_shen_ji_5.native_title = Some("牧神记5".to_string());
+    mu_shen_ji_5.format = Some(MediaFormat::Ona);
+    mu_shen_ji_5.status = Some(AnimeReleaseStatus::Releasing);
+
+    let mut magic_repo = make_media(202250, "Kashita Maryoku wa [Revo Barai] de Kyousei Choushuu");
+    magic_repo.english_title = Some("Magic Repo Man".to_string());
+    magic_repo.native_title = Some("貸した魔力は【リボ払い】で強制徴収".to_string());
+    magic_repo.format = Some(MediaFormat::Tv);
+    magic_repo.episodes = Some(12);
+
+    let mut sasaki_s1 = make_media(152682, "Sasaki to Pii-chan");
+    sasaki_s1.english_title = Some("Sasaki and Peeps".to_string());
+    sasaki_s1.native_title = Some("佐々木とピーちゃん".to_string());
+    sasaki_s1.format = Some(MediaFormat::Tv);
+    sasaki_s1.episodes = Some(12);
+
+    let mut sasaki_s2 = make_media(176314, "Sasaki to Pii-chan Season 2");
+    sasaki_s2.english_title = Some("Sasaki and Peeps Season 2".to_string());
+    sasaki_s2.native_title = Some("佐々木とピーちゃん シーズン２".to_string());
+    sasaki_s2.format = Some(MediaFormat::Tv);
+    sasaki_s2.episodes = Some(12);
+
+    let mut tensura_s1 = make_media(101280, "Tensei Shitara Slime Datta Ken");
+    tensura_s1.english_title = Some("That Time I Got Reincarnated as a Slime".to_string());
+    tensura_s1.native_title = Some("転生したらスライムだった件".to_string());
+    tensura_s1.format = Some(MediaFormat::Tv);
+    tensura_s1.episodes = Some(24);
+
+    let mut tensura_s4 = make_media(200004, "Tensei Shitara Slime Datta Ken 4th Season");
+    tensura_s4.english_title =
+        Some("That Time I Got Reincarnated as a Slime Season 4".to_string());
+    tensura_s4.native_title = Some("転生したらスライムだった件 第4期".to_string());
+    tensura_s4.format = Some(MediaFormat::Tv);
+    tensura_s4.episodes = Some(12);
+
+    let sw_c = strongest_witch.clone();
+    let ms1_c = mu_shen_ji.clone();
+    let ms5_c = mu_shen_ji_5.clone();
+    let mr_c = magic_repo.clone();
+    let ss1_c = sasaki_s1.clone();
+    let ss2_c = sasaki_s2.clone();
+    let ts1_c = tensura_s1.clone();
+    let ts4_c = tensura_s4.clone();
+
+    let list_rezero = rezero.clone();
+    let list_apothecary = apothecary.clone();
+    let list_wt = world_trigger.clone();
+
+    let client = Arc::new(FakeAniListClient::new(
+        move || {
+            vec![
+                UserMediaListEntry {
+                    media_id: 21355,
+                    progress: 5,
+                    status: MediaListStatus::Current,
+                    started_at: None,
+                    completed_at: None,
+                    media: list_rezero.clone(),
+                },
+                UserMediaListEntry {
+                    media_id: 161645,
+                    progress: 12,
+                    status: MediaListStatus::Current,
+                    started_at: None,
+                    completed_at: None,
+                    media: list_apothecary.clone(),
+                },
+                UserMediaListEntry {
+                    media_id: 20729,
+                    progress: 10,
+                    status: MediaListStatus::Current,
+                    started_at: None,
+                    completed_at: None,
+                    media: list_wt.clone(),
+                },
+            ]
+        },
+        move |query| match query {
+            "世界最強の魔女、始めました。" | "The World's Strongest Witch" => {
+                vec![sw_c.clone()]
+            }
+            "牧神记" => vec![ms5_c.clone(), ms1_c.clone()],
+            "貸した魔力は【リボ払い】で強制徴収" => vec![mr_c.clone()],
+            "佐々木とピーちゃん" => vec![ss1_c.clone(), ss2_c.clone()],
+            "Sasaki and Peeps Season 2" => vec![ss2_c.clone()],
+            "Bereinkarnasi Malah Menjadi Slime" => vec![ts1_c.clone()],
+            "That Time I Got Reincarnated as a Slime Season 4" => vec![ts4_c.clone()],
+            _ => vec![],
+        },
+    ));
+    let calls = Arc::clone(&client.calls);
+    let translator = Arc::new(FakeTranslator::new(Arc::clone(&calls), |text| {
+        if text == "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia" {
+            "I Started Life As The Most Powerful Wizard in the World".to_string()
+        } else {
+            text.to_string()
+        }
+    }));
+
+    let resolver = MediaResolverService::new(client, translator);
+    let user = UserIdentifier::Username("tester".to_string());
+
+    // 1. Without alt_titles: Indonesian title + Google Translate must NOT false-match Re:ZERO / World Trigger
+    let no_alt = resolver
+        .resolve_with_alternatives(
+            "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia",
+            &[],
+            Some(&user),
+            Some(1),
+            Some(1420.0),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(no_alt.is_none());
+
+    // 2. With native alt_title from Bilibili DOM: resolves to 211778
+    let with_native = resolver
+        .resolve_with_alternatives(
+            "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia",
+            &["世界最強の魔女、始めました。".to_string()],
+            Some(&user),
+            Some(1),
+            Some(1420.0),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(with_native.media.id, 211778);
+
+    // 3. With English + native alt_titles: resolves in 1 batch search call
+    let batch_before = calls.batch_search.load(Ordering::SeqCst);
+    let with_en_and_native = resolver
+        .resolve_with_alternatives(
+            "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia",
+            &[
+                "The World's Strongest Witch".to_string(),
+                "世界最強の魔女、始めました。".to_string(),
+            ],
+            Some(&user),
+            Some(1),
+            Some(1420.0),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(with_en_and_native.media.id, 211778);
+    assert_eq!(calls.batch_search.load(Ordering::SeqCst), batch_before + 1);
+
+    // 4. Native exact match disambiguates "牧神记" over releasing "牧神记5"
+    let donghua = resolver
+        .resolve_with_alternatives(
+            "Kisah Penggembala Dewa",
+            &[
+                "Tales of Herding Gods".to_string(),
+                "牧神记".to_string(),
+            ],
+            None,
+            Some(1),
+            Some(1200.0),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(donghua.media.id, 185721);
+
+    // 5. CJK brackets in alt_titles are preserved for native matching
+    let cjk_brackets = resolver
+        .resolve_with_alternatives(
+            "Daya Sihir yang Dipinjam Akan Ditagih Paksa dengan Sistem Cicilan",
+            &["貸した魔力は【リボ払い】で強制徴収".to_string()],
+            None,
+            Some(1),
+            Some(1420.0),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cjk_brackets.media.id, 202250);
+
+    // 6. Mixed Japanese/English season fallback ("佐々木とピーちゃん Season 2" -> "佐々木とピーちゃん")
+    let sasaki_jp = resolver
+        .resolve_with_alternatives(
+            "Sasaki dan Pipi Season 2",
+            &["佐々木とピーちゃん Season 2".to_string()],
+            None,
+            Some(1),
+            Some(1420.0),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sasaki_jp.media.id, 176314);
+
+    // 7. Glued "Season2" normalization
+    let sasaki_glued = resolver
+        .resolve_with_alternatives("Sasaki and Peeps Season2", &[], None, Some(1), None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sasaki_glued.media.id, 176314);
+
+    // 8. Hidden-season localized title inherits Season 4 consensus from alt_titles
+    let tensura = resolver
+        .resolve_with_alternatives(
+            "Bereinkarnasi Malah Menjadi Slime",
+            &[
+                "That Time I Got Reincarnated as a Slime Season 4".to_string(),
+                "転生したらスライムだった件 第四期".to_string(),
+            ],
+            None,
+            Some(1),
+            Some(1420.0),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tensura.media.id, 200004);
+
+    // 9. When 211778 is in Tier 1 user list, 0 search calls are made
+    let sw_tier1 = strongest_witch.clone();
+    let tier1_client = Arc::new(FakeAniListClient::new(
+        move || {
+            vec![UserMediaListEntry {
+                media_id: 211778,
+                progress: 0,
+                status: MediaListStatus::Current,
+                started_at: None,
+                completed_at: None,
+                media: sw_tier1.clone(),
+            }]
+        },
+        |_| vec![],
+    ));
+    let tier1_calls = Arc::clone(&tier1_client.calls);
+    let tier1_resolver = MediaResolverService::new(tier1_client, FakeTranslator::identity());
+    let from_tier1 = tier1_resolver
+        .resolve_with_alternatives(
+            "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia",
+            &[
+                "The World's Strongest Witch".to_string(),
+                "世界最強の魔女、始めました。".to_string(),
+            ],
+            Some(&user),
+            Some(1),
+            Some(1420.0),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(from_tier1.media.id, 211778);
+    assert_eq!(tier1_calls.search.load(Ordering::SeqCst), 0);
+    assert_eq!(tier1_calls.batch_search.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn orchestrator_reresolves_when_alt_titles_arrive_on_same_episode() {
+    let mut witch = make_media(211778, "Sekai Saikyou no Majo, Hajimemashita");
+    witch.english_title = Some("The World's Strongest Witch".to_string());
+    witch.native_title = Some("世界最強の魔女、始めました".to_string());
+    witch.format = Some(MediaFormat::Tv);
+    witch.episodes = Some(11);
+
+    let witch_c = witch.clone();
+    let client = Arc::new(FakeAniListClient::new(Vec::new, move |query| {
+        if query == "The World's Strongest Witch" || query == "世界最強の魔女、始めました。" {
+            vec![witch_c.clone()]
+        } else {
+            vec![]
+        }
+    }));
+    let resolver = Arc::new(MediaResolverService::new(
+        client.clone(),
+        FakeTranslator::identity(),
+    ));
+    let sync_progress = Arc::new(SyncProgressUseCase::new(client, Arc::clone(&resolver)));
+
+    struct DynamicPlayer {
+        alt_titles: Arc<Mutex<Vec<String>>>,
+    }
+    #[async_trait]
+    impl MediaPlayerAdapter for DynamicPlayer {
+        async fn get_playback_status(&self) -> AppResult<Option<PlaybackStatus>> {
+            Ok(Some(PlaybackStatus {
+                source: "bilibili".to_string(),
+                raw_title: "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia".to_string(),
+                episode_hint: Some("1".to_string()),
+                alt_titles: self.alt_titles.lock().unwrap().clone(),
+                length: 1420.0,
+                time: 300.0,
+                state: PlaybackState::Playing,
+            }))
+        }
+        fn get_health_status(&self) -> anilist_vlc_core::domain::models::HealthSnapshot {
+            anilist_vlc_core::domain::models::HealthSnapshot {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+            }
+        }
+    }
+
+    struct NoopPresence;
+    #[async_trait]
+    impl PresenceService for NoopPresence {
+        async fn connect(&self) -> AppResult<()> {
+            Ok(())
+        }
+        async fn disconnect(&self) -> AppResult<()> {
+            Ok(())
+        }
+        async fn set_activity(&self, _activity: DiscordActivity) -> AppResult<()> {
+            Ok(())
+        }
+        async fn clear_activity(&self) -> AppResult<()> {
+            Ok(())
+        }
+        fn get_health_status(&self) -> DiscordHealth {
+            DiscordHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                username: None,
+                enabled: true,
+            }
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let store = ConfigStore::new_at(tmp.path().join("orch_alt.json")).unwrap();
+    let settings = store
+        .update_settings(AppSettingsPatch {
+            sync: Some(SyncPreferencesPatch {
+                poll_interval_ms: Some(60_000),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let (_tx, settings_rx) = watch::channel(settings);
+    let alt_titles = Arc::new(Mutex::new(Vec::new()));
+
+    let orchestrator = SyncOrchestrator::new(OrchestratorDeps {
+        media_player: Arc::new(DynamicPlayer {
+            alt_titles: Arc::clone(&alt_titles),
+        }),
+        presence_service: Arc::new(NoopPresence),
+        title_parser: Arc::new(AnimeTitleParser::new()),
+        media_resolver: resolver,
+        sync_progress,
+        build_presence: Arc::new(BuildPresenceUseCase::new()),
+        settings_rx,
+        get_health: Arc::new(|| ServiceHealth {
+            vlc: VlcHealth {
+                status: ConnectionStatus::Offline,
+                message: "Off".to_string(),
+                host: "127.0.0.1".to_string(),
+                port: 8080,
+            },
+            web: WebHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                port: 47392,
+                active_source: Some("bilibili".to_string()),
+            },
+            discord: DiscordHealth {
+                status: ConnectionStatus::Offline,
+                message: "Off".to_string(),
+                username: None,
+                enabled: false,
+            },
+            anilist: AniListHealth {
+                status: ConnectionStatus::Unconfigured,
+                authenticated: false,
+                profile: None,
+            },
+        }),
+        get_rate_limit: Arc::new(|| RateLimitInfo {
+            remaining: 90,
+            limit: 90,
+            reset_at: 0,
+            is_warning: false,
+            is_critical: false,
+        }),
+        wake_notify: Arc::new(Notify::new()),
+        on_snapshot_change: None,
+        max_sync_history: 20,
+    });
+
+    orchestrator.tick().await;
+    let snap1 = orchestrator.get_snapshot();
+    assert!(snap1.now_playing.as_ref().unwrap().media.is_none());
+
+    *alt_titles.lock().unwrap() = vec![
+        "The World's Strongest Witch".to_string(),
+        "世界最強の魔女、始めました。".to_string(),
+    ];
+    orchestrator.tick().await;
+    let snap2 = orchestrator.get_snapshot();
+    assert_eq!(
+        snap2.now_playing.as_ref().unwrap().media.as_ref().unwrap().id,
+        211778
+    );
 }

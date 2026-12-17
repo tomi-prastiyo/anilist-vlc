@@ -41,6 +41,7 @@ export interface MediaInfo {
   id: number;
   title: string;
   englishTitle?: string;
+  nativeTitle?: string;
   synonyms?: string[];
   coverImage?: string;
   episodes?: number;

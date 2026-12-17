@@ -29,10 +29,13 @@ fn safe_source_re() -> &'static Regex {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct WebSyncPayload {
     source: Option<String>,
     title: Option<Value>,
     episode: Option<Value>,
+    #[serde(default, alias = "alt_titles")]
+    alt_titles: Option<Vec<String>>,
     length: Option<Value>,
     time: Option<Value>,
     state: Option<String>,
@@ -42,6 +45,7 @@ struct WebPlaybackState {
     source: String,
     title: String,
     episode: String,
+    alt_titles: Vec<String>,
     length: f64,
     time: f64,
     state: PlaybackState,
@@ -54,6 +58,7 @@ impl Default for WebPlaybackState {
             source: "web".to_string(),
             title: String::new(),
             episode: String::new(),
+            alt_titles: Vec::new(),
             length: 0.0,
             time: 0.0,
             state: PlaybackState::Stopped,
@@ -258,6 +263,7 @@ impl MediaPlayerAdapter for WebMediaPlayerAdapter {
             source: playback.source.clone(),
             raw_title: playback.title.clone(),
             episode_hint: (!playback.episode.is_empty()).then(|| playback.episode.clone()),
+            alt_titles: playback.alt_titles.clone(),
             length: playback.length,
             time: playback.time,
             state: playback.state,
@@ -328,6 +334,7 @@ async fn handle_sync(
     };
 
     let title = raw_title.trim().to_string();
+    let alt_titles = sanitize_alt_titles(&title, payload.alt_titles);
     let episode = match payload.episode {
         Some(Value::String(s)) => s.trim().to_string(),
         Some(Value::Number(n)) => n.to_string(),
@@ -343,10 +350,11 @@ async fn handle_sync(
 
     let state_changed = {
         let mut pb = shared.playback.write().expect("web playback lock poisoned");
-        let changed = pb.state != state || pb.title != title;
+        let changed = pb.state != state || pb.title != title || pb.alt_titles != alt_titles;
         pb.source = source;
         pb.title = title;
         pb.episode = episode;
+        pb.alt_titles = alt_titles;
         pb.length = length;
         pb.time = time;
         pb.state = state;
@@ -542,6 +550,41 @@ fn render_auth_callback_html(nonce: Option<&str>) -> String {
 </body>
 </html>"#
     )
+}
+
+fn sanitize_alt_titles(primary: &str, raw: Option<Vec<String>>) -> Vec<String> {
+    const MAX_ALT_TITLES: usize = 5;
+    const MAX_ALT_TITLE_CHARS: usize = 300;
+
+    let Some(items) = raw else {
+        return Vec::new();
+    };
+
+    let primary_lower = primary.trim().to_lowercase();
+    let mut seen = std::collections::HashSet::new();
+    if !primary_lower.is_empty() {
+        seen.insert(primary_lower);
+    }
+
+    let mut out = Vec::new();
+    for item in items {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let truncated: String = trimmed.chars().take(MAX_ALT_TITLE_CHARS).collect();
+        let cleaned = truncated.trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        if seen.insert(cleaned.to_lowercase()) {
+            out.push(cleaned.to_string());
+            if out.len() >= MAX_ALT_TITLES {
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn parse_number_value(val: Option<&Value>) -> f64 {

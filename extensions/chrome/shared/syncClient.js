@@ -156,14 +156,19 @@
 
       if (!hasLengthOverride && finalLength <= 0) return;
 
-      sendMessage('SYNC_DATA', {
+      const payload = {
         source,
         title: extracted.title,
         episode: extracted.episode || '',
         length: finalLength,
         time: finalTime,
         state: video.paused ? 'paused' : 'playing',
-      });
+      };
+      if (Array.isArray(extracted.altTitles) && extracted.altTitles.length > 0) {
+        payload.altTitles = extracted.altTitles;
+      }
+
+      sendMessage('SYNC_DATA', payload);
     }
 
     function runTick() {

@@ -1,5 +1,6 @@
 use crate::config::{
-    apply_patch, defaults::AppInfo, normalize_raw_config, AppSettings, AppSettingsPatch, RawConfig,
+    apply_patch, defaults::AppInfo, normalize_raw_config_with_env, AppSettings, AppSettingsPatch,
+    RawConfig,
 };
 use crate::error::{AppError, AppResult};
 use std::fs;
@@ -38,18 +39,22 @@ pub struct ConfigStore {
 }
 
 impl ConfigStore {
-    /// Creates a store backed by the default `~/.anilist-vlc/config.json`.
+    /// Creates a store backed by the default `~/.anilist-vlc/config.json`, loading `.env` fallbacks.
     pub fn new_default() -> AppResult<Self> {
-        let dir = default_config_dir()?;
-        Self::new_at(dir.join(AppInfo::CONFIG_FILE))
-    }
-
-    /// Creates a store backed by an explicit file path (useful for tests).
-    pub fn new_at(config_path: PathBuf) -> AppResult<Self> {
         DOTENV_INIT.call_once(|| {
             let _ = dotenvy::dotenv();
         });
+        let dir = default_config_dir()?;
+        Self::new_at_with_env(dir.join(AppInfo::CONFIG_FILE), true)
+    }
 
+    /// Creates a store backed by an explicit file path (isolated from `.env` and shell env vars).
+    pub fn new_at(config_path: PathBuf) -> AppResult<Self> {
+        Self::new_at_with_env(config_path, false)
+    }
+
+    /// Creates a store backed by an explicit file path with configurable `.env` / shell env fallback.
+    pub fn new_at_with_env(config_path: PathBuf, use_env: bool) -> AppResult<Self> {
         if let Some(parent) = config_path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -59,7 +64,7 @@ impl ConfigStore {
         }
 
         let raw = read_raw_config(&config_path);
-        let normalized = normalize_raw_config(raw);
+        let normalized = normalize_raw_config_with_env(raw, use_env);
 
         Ok(Self {
             config_path,

@@ -164,6 +164,8 @@ pub struct PlaybackStatus {
     pub raw_title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub episode_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alt_titles: Vec<String>,
     pub length: f64,
     pub time: f64,
     pub state: PlaybackState,
@@ -176,6 +178,8 @@ pub struct MediaInfo {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub english_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub synonyms: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]

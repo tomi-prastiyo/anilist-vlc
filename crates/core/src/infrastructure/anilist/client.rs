@@ -16,7 +16,7 @@ use tracing::warn;
 
 const MEDIA_FIELDS: &str = "
   id
-  title { romaji english }
+  title { romaji english native }
   synonyms
   coverImage { large }
   episodes
@@ -34,6 +34,7 @@ const MEDIA_FIELDS: &str = "
 struct RawTitle {
     romaji: String,
     english: Option<String>,
+    native: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -155,6 +156,7 @@ fn map_media(raw: RawMedia) -> MediaInfo {
         id,
         title: raw.title.romaji,
         english_title: raw.title.english,
+        native_title: raw.title.native,
         synonyms: raw.synonyms,
         cover_image: raw.cover_image.and_then(|c| c.large),
         episodes: raw.episodes,

@@ -35,6 +35,8 @@ pub struct OrchestratorDeps {
 
 struct TrackingState {
     current_episode_key: String,
+    current_base_episode_key: String,
+    current_alt_titles: Vec<String>,
     current_resolved: Option<ResolvedMediaResult>,
     current_playback: Option<PlaybackStatus>,
     current_episode_num: Option<u32>,
@@ -51,6 +53,8 @@ impl Default for TrackingState {
     fn default() -> Self {
         Self {
             current_episode_key: String::new(),
+            current_base_episode_key: String::new(),
+            current_alt_titles: Vec::new(),
             current_resolved: None,
             current_playback: None,
             current_episode_num: None,
@@ -70,6 +74,8 @@ impl TrackingState {
         self.now_playing = None;
         self.current_playback = None;
         self.current_episode_key.clear();
+        self.current_base_episode_key.clear();
+        self.current_alt_titles.clear();
         self.current_resolved = None;
         self.current_episode_num = None;
         self.current_parsed_title.clear();
@@ -210,11 +216,12 @@ impl SyncOrchestrator {
     }
 
     pub async fn manual_sync(&self) -> AppResult<Option<SyncProgressResult>> {
-        let (playback, parsed_title, existing_resolved, existing_episode, year) = {
+        let (playback, parsed_title, alt_titles, existing_resolved, existing_episode, year) = {
             let st = self.tracking.lock().expect("tracking lock poisoned");
             (
                 st.current_playback.clone(),
                 st.current_parsed_title.clone(),
+                st.current_alt_titles.clone(),
                 st.current_resolved.clone(),
                 st.current_episode_num,
                 st.current_year,
@@ -242,8 +249,9 @@ impl SyncOrchestrator {
             None => self
                 .deps
                 .media_resolver
-                .resolve(
+                .resolve_with_alternatives(
                     &parsed_title,
+                    &alt_titles,
                     Some(&user_key),
                     existing_episode,
                     Some(playback.length),
@@ -333,7 +341,7 @@ impl SyncOrchestrator {
             .unwrap_or_default();
 
         let bucket = duration_bucket(parsed.episode, Some(playback.length));
-        let episode_key = format!(
+        let base_episode_key = format!(
             "{}::{}::{}::{}::{}",
             parsed.title.to_lowercase(),
             parsed.episode.map_or_else(String::new, |e| e.to_string()),
@@ -341,42 +349,60 @@ impl SyncOrchestrator {
             parsed.year.map_or_else(String::new, |y| y.to_string()),
             auth_key
         );
+        let alt_key = playback
+            .alt_titles
+            .iter()
+            .map(|s| s.trim().to_lowercase())
+            .collect::<Vec<_>>()
+            .join("|");
+        let full_episode_key = format!("{base_episode_key}::{alt_key}");
 
-        let key_changed = {
+        let (key_changed, base_changed, prev_resolved_id) = {
             let st = self.tracking.lock().expect("tracking lock poisoned");
-            episode_key != st.current_episode_key
+            (
+                full_episode_key != st.current_episode_key,
+                base_episode_key != st.current_base_episode_key,
+                st.current_resolved.as_ref().map(|r| r.media.id),
+            )
         };
 
         if key_changed {
             {
                 let mut st = self.tracking.lock().expect("tracking lock poisoned");
-                st.current_episode_key = episode_key;
-                st.current_resolved = None;
-                st.auto_sync_attempted = false;
-                st.current_sync_status =
-                    if parsed.episode.is_some() && settings.anilist.is_authenticated() {
-                        SyncStatus::Pending
-                    } else {
-                        SyncStatus::Idle
-                    };
-                st.current_sync_message = None;
+                st.current_episode_key = full_episode_key;
+                st.current_base_episode_key = base_episode_key;
+                st.current_alt_titles = playback.alt_titles.clone();
+                if base_changed {
+                    st.current_resolved = None;
+                    st.auto_sync_attempted = false;
+                    st.current_sync_status =
+                        if parsed.episode.is_some() && settings.anilist.is_authenticated() {
+                            SyncStatus::Pending
+                        } else {
+                            SyncStatus::Idle
+                        };
+                    st.current_sync_message = None;
+                }
             }
 
-            let year_label = parsed.year.map_or_else(String::new, |y| format!(" ({y})"));
-            let ep_label = parsed
-                .episode
-                .map_or_else(String::new, |e| format!(" Ep {e}"));
-            info!(
-                "[Orchestrator] Detected ({}): \"{}\"{}{}",
-                playback.source, parsed.title, year_label, ep_label
-            );
+            if base_changed {
+                let year_label = parsed.year.map_or_else(String::new, |y| format!(" ({y})"));
+                let ep_label = parsed
+                    .episode
+                    .map_or_else(String::new, |e| format!(" Ep {e}"));
+                info!(
+                    "[Orchestrator] Detected ({}): \"{}\"{}{}",
+                    playback.source, parsed.title, year_label, ep_label
+                );
+            }
 
             if !parsed.title.is_empty() {
                 let resolved = match self
                     .deps
                     .media_resolver
-                    .resolve(
+                    .resolve_with_alternatives(
                         &parsed.title,
+                        &playback.alt_titles,
                         user_key.as_ref(),
                         parsed.episode,
                         Some(playback.length),
@@ -392,6 +418,17 @@ impl SyncOrchestrator {
                 };
 
                 let mut st = self.tracking.lock().expect("tracking lock poisoned");
+                let new_resolved_id = resolved.as_ref().map(|r| r.media.id);
+                if !base_changed && prev_resolved_id != new_resolved_id {
+                    st.auto_sync_attempted = false;
+                    st.current_sync_status =
+                        if parsed.episode.is_some() && settings.anilist.is_authenticated() {
+                            SyncStatus::Pending
+                        } else {
+                            SyncStatus::Idle
+                        };
+                    st.current_sync_message = None;
+                }
                 st.current_resolved = resolved;
             }
         }
