@@ -8,6 +8,7 @@ import { StatusBadge } from '../../components/ui/StatusBadge';
 
 interface NowPlayingCardProps {
   nowPlaying: NowPlayingState | null;
+  sourceLabels: Record<string, string>;
   authenticated: boolean;
   syncing: boolean;
   onManualSync: () => void;
@@ -23,6 +24,7 @@ const SYNC_BADGE_MAP = {
 
 export function NowPlayingCard({
   nowPlaying,
+  sourceLabels,
   authenticated,
   syncing,
   onManualSync,
@@ -47,7 +49,8 @@ export function NowPlayingCard({
   const totalEpisodes = nowPlaying.media?.episodes;
   const title = nowPlaying.media?.title || nowPlaying.parsedTitle;
   const isMovie = nowPlaying.media?.format === 'MOVIE';
-  const sourceLabel = formatSourceLabel(nowPlaying.source) || nowPlaying.source;
+  const sourceLabel =
+    formatSourceLabel(nowPlaying.source, sourceLabels) || nowPlaying.source;
   const hasKnownDuration = nowPlaying.length > 0;
 
   return (

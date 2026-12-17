@@ -4,6 +4,9 @@ const {
   DEFAULT_PORT,
   PENDING_TTL_MS,
   IFRAME_ORIGINS,
+  SLIDER_SELECTOR,
+  CLOCK_SELECTOR,
+  VOLUME_NOISE_RE,
   normalizeHost,
   isBuiltInHost,
   buildHostOrigins,
@@ -281,7 +284,13 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       .executeScript({
         target: { tabId },
         world: 'MAIN',
-        func: () => {
+        args: [
+          SLIDER_SELECTOR,
+          CLOCK_SELECTOR,
+          VOLUME_NOISE_RE.source,
+          VOLUME_NOISE_RE.flags,
+        ],
+        func: (sliderSelector, clockSelector, volumeSource, volumeFlags) => {
           let metadata = null;
           try {
             const md = navigator.mediaSession?.metadata;
@@ -302,11 +311,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
           try {
             const seen = new Set();
-            const sliderSelector =
-              '[role="slider"], input[type="range"], progress-bar, .progress-bar';
-            const clockSelector =
-              '.time-remaining-label, .time-remaining, [class*="time-remaining"], [class*="time-elapsed"], [class*="current-time"], [class*="duration"], time-remaining-label';
-            const volumeNoiseRe = /volume|mute|audio|bright/i;
+            const volumeNoiseRe = new RegExp(volumeSource, volumeFlags);
             const clockRe = /^[+\-−]?\d{1,2}:\d{2}(?::\d{2})?$/;
 
             const toFinite = (v) => {

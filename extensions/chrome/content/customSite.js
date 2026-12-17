@@ -26,21 +26,13 @@
 
   const HEARTBEAT_MS = 5000;
   const MEDIA_SESSION_POLL_MS = 10000;
-  const PLAYER_TITLE_SELECTORS = [
+  const PLAYER_TITLE_SELECTORS = hostUtils?.PLAYER_TITLE_SELECTORS || [
     '.title-field',
-    'title-field',
     '[data-testid="video-title"]',
-    '[data-testid*="player-title"]',
-    '[data-testid*="content-title"]',
-    '[class*="title-field"]',
   ];
-  const PLAYER_SUBTITLE_SELECTORS = [
+  const PLAYER_SUBTITLE_SELECTORS = hostUtils?.PLAYER_SUBTITLE_SELECTORS || [
     '.subtitle-field',
-    'subtitle-field',
     '[data-testid="video-subtitle"]',
-    '[data-testid*="player-subtitle"]',
-    '[data-testid*="episode-title"]',
-    '[class*="subtitle-field"]',
   ];
 
   let siteEnabled = false;
@@ -229,14 +221,8 @@
 
     const video = findActiveVideo(document);
     if (video) {
-      if (!video.__aniListCustomBound) {
-        video.__aniListCustomBound = true;
-        const onEvent = () => {
-          if (siteEnabled) emitFromDirectVideo(video);
-        };
-        video.addEventListener('play', onEvent);
-        video.addEventListener('pause', onEvent);
-        video.addEventListener('seeked', onEvent);
+      if (syncClient?.bindVideoEvents) {
+        syncClient.bindVideoEvents(video, () => siteEnabled, emitFromDirectVideo);
       }
 
       const meta = extractMetadata();

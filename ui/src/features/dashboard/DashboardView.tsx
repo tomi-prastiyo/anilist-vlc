@@ -9,8 +9,9 @@ import {
   MonitorPlay,
   RefreshCw,
 } from 'lucide-react';
+import { desktopClient, isDesktopRuntime } from '../../services/desktopClient';
 import { formatSourceLabel } from '../../shared';
-import type { AppSnapshot } from '../../shared';
+import type { AppMetadata, AppSnapshot } from '../../shared';
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { AniListIcon } from '../../components/ui/AniListIcon';
 import { Button } from '../../components/ui/Button';
@@ -21,6 +22,7 @@ import { ServiceStatusCard } from './ServiceStatusCard';
 
 interface DashboardViewProps {
   snapshot: AppSnapshot | null;
+  metadata: AppMetadata;
   onOpenLogin: () => void;
   onLogout: () => Promise<void>;
 }
@@ -34,6 +36,7 @@ const STATUS_LABEL_MAP = {
 
 export function DashboardView({
   snapshot,
+  metadata,
   onOpenLogin,
   onLogout,
 }: DashboardViewProps) {
@@ -45,11 +48,11 @@ export function DashboardView({
   } | null>(null);
 
   const handleReconnect = async () => {
-    if (!window.api) return;
+    if (!isDesktopRuntime()) return;
     setReconnecting(true);
     setFeedback(null);
     try {
-      await window.api.restartServices();
+      await desktopClient.restartServices();
       setFeedback({
         tone: 'success',
         message: 'Background services restarted.',
@@ -66,11 +69,11 @@ export function DashboardView({
   };
 
   const handleManualSync = async () => {
-    if (!window.api) return;
+    if (!isDesktopRuntime()) return;
     setSyncing(true);
     setFeedback(null);
     try {
-      const result = await window.api.manualSync();
+      const result = await desktopClient.manualSync();
       if (!result) {
         setFeedback({ tone: 'info', message: 'Nothing is currently playing.' });
       } else if (result.synced) {
@@ -116,6 +119,7 @@ export function DashboardView({
 
       <NowPlayingCard
         nowPlaying={nowPlaying}
+        sourceLabels={metadata.sourceLabels}
         authenticated={health.anilist.authenticated}
         syncing={syncing}
         onManualSync={handleManualSync}
@@ -233,7 +237,10 @@ export function DashboardView({
                   {item.title} — Ep {item.episode}
                 </span>
                 <span className="history-row-meta">
-                  {item.status} · {formatSourceLabel(item.source) || item.source} ·{' '}
+                  {item.status} ·{' '}
+                  {formatSourceLabel(item.source, metadata.sourceLabels) ||
+                    item.source}{' '}
+                  ·{' '}
                   {new Date(item.syncedAt).toLocaleTimeString([], {
                     hour: '2-digit',
                     minute: '2-digit',

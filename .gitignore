@@ -1,10 +1,3 @@
-# Node modules
-node_modules/
-
-# TypeScript build output
-dist/
-build/
-
 # Environment variables
 .env
 
@@ -27,51 +20,18 @@ Thumbs.db
 *.tmp
 *.bak
 *.orig
-*.idea/
 
-# Jest coverage reports
-coverage/
+# Rust / Cargo build outputs
+/target
+src-tauri/target
+src-tauri/gen
 
-# TypeScript
-*.tsbuildinfo
-
-# Dependency directories
-jspm_packages/
-
-# NPM cache
-.npm/
-
-# Yarn cache
-.yarn/
-
-# Yarn lock file
-yarn.lock
-
-# Debug log files
-debug.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-
-# Optional npm cache directory
-.cache/
-
-# Project-specific
-*.tgz
-*.pem
-
-# Miscellaneous
-*.tmp
-*.bak
-*.swp
-*.swo
-*.DS_Store
-
-# UI / Vite
+# Node / UI
+node_modules/
 ui/node_modules/
 ui/dist/
 ui/.vite/
 
-# Electron Builder Output
+# Release artifacts
 release/
 out/

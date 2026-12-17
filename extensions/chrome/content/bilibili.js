@@ -1,29 +1,28 @@
 /**
  * Bilibili.tv playback title extractor.
  */
-window.AniListWebSync.startTracker({
-  siteKey: 'bilibili',
-  source: 'bilibili',
-  extract() {
-    const fullTitle = document.title || '';
-    const epMatch = fullTitle.match(/\b(?:Episode|Eps?\.?)\s+(\d+)/i);
+(() => {
+  const hostUtils = globalThis.AniListHostUtils;
 
-    let title = fullTitle;
-    let episode = '';
-    if (epMatch) {
-      episode = epMatch[1];
-      title = fullTitle.slice(0, epMatch.index);
-    }
+  window.AniListWebSync.startTracker({
+    siteKey: 'bilibili',
+    source: 'bilibili',
+    extract() {
+      const fullTitle = document.title || '';
+      const stripped = hostUtils
+        ? hostUtils.stripSiteBrandSuffix(fullTitle, 'bilibili')
+        : fullTitle;
+      const extracted = hostUtils?.extractSeasonAndEpisode(stripped);
 
-    title = title
-      .replace(/^(?:Watch|Tonton|Nonton)\s+/i, '')
-      .replace(/[-|]\s*Bilibili.*$/i, '')
-      .replace(/[-|:\s]+$/, '')
-      .trim();
+      let title = stripped;
+      let episode = '';
+      if (extracted) {
+        episode = String(extracted.episode);
+        title = stripped.slice(0, extracted.index);
+      }
 
-    return {
-      title,
-      episode,
-    };
-  },
-});
+      title = title.replace(/[-|:\s]+$/, '').trim();
+      return { title, episode };
+    },
+  });
+})();

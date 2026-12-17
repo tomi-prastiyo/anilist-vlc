@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, Check, ExternalLink, KeyRound } from 'lucide-react';
-import { ANILIST_ENDPOINTS } from '../../shared';
+import { desktopClient, isDesktopRuntime } from '../../services/desktopClient';
+import type { AppMetadata } from '../../shared';
+import { AniListCredentialsFields } from '../../components/forms/AniListCredentialsFields';
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { AniListIcon } from '../../components/ui/AniListIcon';
 import { Button } from '../../components/ui/Button';
@@ -8,59 +10,53 @@ import { Card } from '../../components/ui/Card';
 import { FormField } from '../../components/ui/FormField';
 
 interface LoginViewProps {
+  metadata: AppMetadata;
   onAuthenticated: () => Promise<void>;
   onSkip: () => void;
 }
 
-export function LoginView({ onAuthenticated, onSkip }: LoginViewProps) {
-  const [clientId, setClientId] = useState('');
-  const [clientSecret, setClientSecret] = useState('');
-  const [redirectUri, setRedirectUri] = useState<string>(
-    ANILIST_ENDPOINTS.DEFAULT_REDIRECT_URI,
-  );
-  const [pinCode, setPinCode] = useState('');
-  const [awaitingPin, setAwaitingPin] = useState(false);
-  const [showCredentials, setShowCredentials] = useState(true);
+export function LoginView({
+  metadata,
+  onAuthenticated,
+  onSkip,
+}: LoginViewProps) {
+  const { defaultClientId, webSyncPort, authCallbackPath } = metadata.defaults;
+  const [clientId, setClientId] = useState(defaultClientId);
+  const [webPort, setWebPort] = useState(webSyncPort);
+  const [manualToken, setManualToken] = useState('');
+  const [awaitingBrowser, setAwaitingBrowser] = useState(false);
+  const [showCustomApp, setShowCustomApp] = useState(false);
+  const [showManualFallback, setShowManualFallback] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!window.api) return;
-    void window.api.getConfig().then((cfg) => {
-      const id = cfg.anilist.clientId || '';
-      const secret = cfg.anilist.clientSecret || '';
-      setClientId(id);
-      setClientSecret(secret);
-      setRedirectUri(
-        cfg.anilist.redirectUri || ANILIST_ENDPOINTS.DEFAULT_REDIRECT_URI,
-      );
-      if (id && secret) {
-        setShowCredentials(false);
-      }
+    if (!isDesktopRuntime()) return;
+    void desktopClient.getConfig().then((cfg) => {
+      setClientId(cfg.anilist.clientId || defaultClientId);
+      setWebPort(cfg.sync.webPort || webSyncPort);
     });
-  }, []);
+  }, [defaultClientId, webSyncPort]);
 
   const handleStartLogin = async () => {
-    if (!window.api) return;
-    if (!clientId.trim() || !clientSecret.trim()) {
-      setShowCredentials(true);
-      setError('Please enter your AniList Client ID and Client Secret first.');
+    if (!isDesktopRuntime()) return;
+    const effectiveId = clientId.trim() || defaultClientId;
+    if (!effectiveId) {
+      setShowCustomApp(true);
+      setError('Please enter your AniList Client ID first.');
       return;
     }
 
     setLoading(true);
     setError(null);
     try {
-      await window.api.updateConfig({
+      await desktopClient.updateConfig({
         anilist: {
-          clientId: clientId.trim(),
-          clientSecret: clientSecret.trim(),
-          redirectUri:
-            redirectUri.trim() || ANILIST_ENDPOINTS.DEFAULT_REDIRECT_URI,
+          clientId: effectiveId,
         },
       });
-      await window.api.startLogin();
-      setAwaitingPin(true);
+      await desktopClient.startLogin();
+      setAwaitingBrowser(true);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Failed to open AniList login.',
@@ -70,25 +66,25 @@ export function LoginView({ onAuthenticated, onSkip }: LoginViewProps) {
     }
   };
 
-  const handleVerifyPin = async () => {
-    if (!window.api) return;
-    if (!pinCode.trim()) {
-      setError('Please paste the authorization PIN code from AniList.');
+  const handleManualVerify = async () => {
+    if (!isDesktopRuntime()) return;
+    if (!manualToken.trim()) {
+      setError('Please paste an AniList Access Token or full callback URL.');
       return;
     }
 
     setLoading(true);
     setError(null);
     try {
-      await window.api.exchangeCode(pinCode.trim());
-      setPinCode('');
-      setAwaitingPin(false);
+      await desktopClient.completeTokenLogin(manualToken.trim());
+      setManualToken('');
+      setAwaitingBrowser(false);
       await onAuthenticated();
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : 'Invalid authorization PIN or Redirect URI mismatch.',
+          : 'Invalid or expired AniList access token.',
       );
     } finally {
       setLoading(false);
@@ -103,15 +99,14 @@ export function LoginView({ onAuthenticated, onSkip }: LoginViewProps) {
         </div>
         <h2>Connect Your AniList Account</h2>
         <p>
-          Sign in once to automatically sync episodes from VLC and supported
-          anime streaming sites. Your username and avatar are fetched
-          automatically.
+          Sign in with one click to automatically sync episodes from VLC and
+          supported anime streaming sites. No Client Secret required.
         </p>
       </div>
 
       <Card
         title="AniList OAuth Sign In"
-        subtitle="Uses AniList PIN authorization"
+        subtitle="Uses AniList Implicit Grant with automatic browser callback"
         icon={<KeyRound size={18} />}
       >
         <div className="stack-md">
@@ -123,73 +118,73 @@ export function LoginView({ onAuthenticated, onSkip }: LoginViewProps) {
             />
           )}
 
-          <details
-            className="inline-details"
-            open={showCredentials}
-            onToggle={(e) => setShowCredentials(e.currentTarget.open)}
-          >
-            <summary>
-              {showCredentials
-                ? 'Hide AniList Developer App Credentials'
-                : 'Configure AniList Developer App Credentials'}
-            </summary>
-            <div className="stack-sm" style={{ marginTop: 12 }}>
-              <div className="grid-2">
-                <FormField
-                  label="Client ID"
-                  value={clientId}
-                  onChange={setClientId}
-                  placeholder="AniList Client ID"
-                />
-                <FormField
-                  label="Client Secret"
-                  type="password"
-                  value={clientSecret}
-                  onChange={setClientSecret}
-                  placeholder="AniList Client Secret"
-                />
-              </div>
-              <FormField
-                label="Redirect URI"
-                value={redirectUri}
-                onChange={setRedirectUri}
-                placeholder={ANILIST_ENDPOINTS.DEFAULT_REDIRECT_URI}
-                hint="Create an app at anilist.co/settings/developer with the same Redirect URI."
-              />
-            </div>
-          </details>
+          {awaitingBrowser && (
+            <AlertBanner
+              tone="info"
+              message="Browser opened — click Authorize on AniList to finish signing in automatically."
+              onDismiss={() => setAwaitingBrowser(false)}
+            />
+          )}
 
           <div className="row-actions">
             <Button
               variant="primary"
-              loading={loading && !awaitingPin}
+              loading={loading && !showManualFallback}
               icon={<ExternalLink size={16} />}
               onClick={handleStartLogin}
             >
-              Authorize with AniList
+              Sign In with AniList
             </Button>
           </div>
 
-          {awaitingPin && (
-            <div className="stack-sm">
+          <details
+            className="inline-details"
+            open={showCustomApp}
+            onToggle={(e) => setShowCustomApp(e.currentTarget.open)}
+          >
+            <summary>
+              {showCustomApp
+                ? 'Hide AniList Client ID Settings'
+                : 'Customize AniList Client ID'}
+            </summary>
+            <div style={{ marginTop: 12 }}>
+              <AniListCredentialsFields
+                clientId={clientId}
+                defaultClientId={defaultClientId}
+                webPort={webPort}
+                authCallbackPath={authCallbackPath}
+                onClientIdChange={setClientId}
+              />
+            </div>
+          </details>
+
+          <details
+            className="inline-details"
+            open={showManualFallback}
+            onToggle={(e) => setShowManualFallback(e.currentTarget.open)}
+          >
+            <summary>Paste Access Token manually (fallback)</summary>
+            <div className="stack-sm" style={{ marginTop: 12 }}>
               <FormField
-                label="Authorization PIN Code"
-                value={pinCode}
-                onChange={setPinCode}
-                placeholder="Paste the PIN / code from your browser..."
+                label="Access Token or Redirect URL"
+                type="password"
+                value={manualToken}
+                onChange={setManualToken}
+                placeholder="Paste your token or #access_token=... URL"
+                hint="Useful if your AniList app uses the PIN redirect page instead of localhost callback."
               />
               <div className="row-actions">
                 <Button
-                  variant="primary"
-                  loading={loading}
+                  variant="secondary"
+                  loading={loading && showManualFallback}
                   icon={<Check size={16} />}
-                  onClick={handleVerifyPin}
+                  onClick={handleManualVerify}
                 >
                   Verify & Sign In
                 </Button>
               </div>
             </div>
-          )}
+          </details>
         </div>
       </Card>
 

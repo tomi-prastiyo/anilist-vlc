@@ -10,6 +10,7 @@
     'bilibili',
     'tropics',
   ];
+  const hostUtils = globalThis.AniListHostUtils;
 
   window.AniListWebSync.startTracker({
     siteKey: 'youtube',
@@ -31,24 +32,18 @@
         channelName.includes(kw),
       );
 
-      const epMatch = rawTitle.match(/\b(?:Episode|Ep\.?|EP)\s*(\d+)\b/i);
-      const dashMatch = isAnimeChannel
-        ? rawTitle.match(/\s+-\s+(\d{1,4})(?:\s+|$)/)
-        : null;
-
-      if (!isAnimeChannel && !epMatch) {
+      const extracted = hostUtils?.extractSeasonAndEpisode(rawTitle, {
+        allowDash: isAnimeChannel,
+      });
+      if (!isAnimeChannel && !extracted) {
         return null;
       }
 
       let title = rawTitle;
       let episode = '';
-
-      if (epMatch) {
-        episode = epMatch[1];
-        title = rawTitle.slice(0, epMatch.index).trim();
-      } else if (dashMatch) {
-        episode = dashMatch[1];
-        title = rawTitle.slice(0, dashMatch.index).trim();
+      if (extracted) {
+        episode = String(extracted.episode);
+        title = rawTitle.slice(0, extracted.index).trim();
       }
 
       title = title
