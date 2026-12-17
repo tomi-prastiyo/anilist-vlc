@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AniList Web Sync",
-  "version": "1.3.0",
+  "version": "2.0.0",
   "description": "Syncs Bilibili, Crunchyroll, anime YouTube, Disney+ / Hotstar, and custom streaming sites to AniList VLC Sync.",
   "permissions": ["storage", "scripting"],
   "optional_host_permissions": [
@@ -27,17 +27,17 @@
   "content_scripts": [
     {
       "matches": ["*://*.bilibili.tv/*"],
-      "js": ["shared/syncClient.js", "content/bilibili.js"],
+      "js": ["shared/hostUtils.js", "shared/syncClient.js", "content/bilibili.js"],
       "run_at": "document_end"
     },
     {
       "matches": ["*://*.crunchyroll.com/*"],
-      "js": ["shared/syncClient.js", "content/crunchyroll.js"],
+      "js": ["shared/hostUtils.js", "shared/syncClient.js", "content/crunchyroll.js"],
       "run_at": "document_end"
     },
     {
       "matches": ["*://*.youtube.com/*"],
-      "js": ["shared/syncClient.js", "content/youtube.js"],
+      "js": ["shared/hostUtils.js", "shared/syncClient.js", "content/youtube.js"],
       "run_at": "document_end"
     },
     {

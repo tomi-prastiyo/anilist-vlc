@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ANILIST_ENDPOINTS, DEFAULTS } from '../shared';
-import type { AppSettings, AppSettingsPatch, VlcTestResult } from '../shared';
+import { desktopClient, isDesktopRuntime } from '../services/desktopClient';
+import type {
+  AppMetadata,
+  AppSettings,
+  AppSettingsPatch,
+  MetadataDefaults,
+  MetadataLimits,
+  VlcTestResult,
+} from '../shared';
 
 export interface SettingsFormState {
   vlcHost: string;
@@ -9,8 +16,6 @@ export interface SettingsFormState {
   discordEnabled: boolean;
   discordClientId: string;
   anilistClientId: string;
-  anilistClientSecret: string;
-  anilistRedirectUri: string;
   thresholdPercent: string;
   pollIntervalSeconds: string;
   webPort: string;
@@ -18,67 +23,63 @@ export interface SettingsFormState {
 
 export type SettingsErrors = Partial<Record<keyof SettingsFormState, string>>;
 
-function toFormState(settings: AppSettings): SettingsFormState {
+function toFormState(
+  settings: AppSettings | null,
+  defaults: MetadataDefaults,
+): SettingsFormState {
   return {
-    vlcHost: settings.vlc.host || DEFAULTS.VLC_HOST,
-    vlcPort: String(settings.vlc.port || DEFAULTS.VLC_PORT),
-    vlcPassword: settings.vlc.password || '',
-    discordEnabled: settings.discord.enabled,
-    discordClientId: settings.discord.clientId || '',
-    anilistClientId: settings.anilist.clientId || '',
-    anilistClientSecret: settings.anilist.clientSecret || '',
-    anilistRedirectUri:
-      settings.anilist.redirectUri || ANILIST_ENDPOINTS.DEFAULT_REDIRECT_URI,
+    vlcHost: settings?.vlc.host || defaults.vlcHost,
+    vlcPort: String(settings?.vlc.port || defaults.vlcPort),
+    vlcPassword: settings?.vlc.password || '',
+    discordEnabled: settings?.discord.enabled ?? true,
+    discordClientId: settings?.discord.clientId || '',
+    anilistClientId: settings?.anilist.clientId || defaults.defaultClientId,
     thresholdPercent: String(
-      settings.sync.thresholdPercent || DEFAULTS.SYNC_THRESHOLD_PERCENT,
+      settings?.sync.thresholdPercent || defaults.syncThresholdPercent,
     ),
     pollIntervalSeconds: String(
-      Math.round((settings.sync.pollIntervalMs || DEFAULTS.POLL_INTERVAL_MS) / 1000),
+      Math.round(
+        (settings?.sync.pollIntervalMs || defaults.pollIntervalMs) / 1000,
+      ),
     ),
-    webPort: String(settings.sync.webPort || DEFAULTS.WEB_SYNC_PORT),
+    webPort: String(settings?.sync.webPort || defaults.webSyncPort),
   };
 }
 
-function validatePort(value: string): string | undefined {
+function validatePort(value: string, limits: MetadataLimits): string | undefined {
   const port = Number(value);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    return 'Enter a valid port between 1 and 65535.';
+  if (!Number.isInteger(port) || port < limits.portMin || port > limits.portMax) {
+    return `Enter a valid port between ${limits.portMin} and ${limits.portMax}.`;
   }
   return undefined;
 }
 
-export function useSettings() {
-  const [form, setForm] = useState<SettingsFormState>(() => ({
-    vlcHost: DEFAULTS.VLC_HOST,
-    vlcPort: String(DEFAULTS.VLC_PORT),
-    vlcPassword: '',
-    discordEnabled: true,
-    discordClientId: '',
-    anilistClientId: '',
-    anilistClientSecret: '',
-    anilistRedirectUri: ANILIST_ENDPOINTS.DEFAULT_REDIRECT_URI,
-    thresholdPercent: String(DEFAULTS.SYNC_THRESHOLD_PERCENT),
-    pollIntervalSeconds: String(DEFAULTS.POLL_INTERVAL_MS / 1000),
-    webPort: String(DEFAULTS.WEB_SYNC_PORT),
-  }));
+export function useSettings(metadata: AppMetadata) {
+  const { defaults, limits } = metadata;
+
+  const [form, setForm] = useState<SettingsFormState>(() =>
+    toFormState(null, defaults),
+  );
   const [errors, setErrors] = useState<SettingsErrors>({});
   const [saving, setSaving] = useState(false);
   const [testingVlc, setTestingVlc] = useState(false);
-  const [vlcTestResult, setVlcTestResult] = useState<VlcTestResult | null>(null);
+  const [vlcTestResult, setVlcTestResult] = useState<VlcTestResult | null>(
+    null,
+  );
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    if (!window.api) return;
+    if (!isDesktopRuntime()) return;
     try {
-      const cfg = await window.api.getConfig();
-      setForm(toFormState(cfg));
+      const cfg = await desktopClient.getConfig();
+      setForm(toFormState(cfg, defaults));
     } catch (err) {
       setSaveError(
         err instanceof Error ? err.message : 'Failed to load settings.',
       );
     }
-  }, []);
+  }, [defaults]);
 
   useEffect(() => {
     void load();
@@ -101,34 +102,34 @@ export function useSettings() {
 
   const validate = useCallback((): boolean => {
     const nextErrors: SettingsErrors = {};
-    const vlcPortErr = validatePort(form.vlcPort);
+    const vlcPortErr = validatePort(form.vlcPort, limits);
     if (vlcPortErr) nextErrors.vlcPort = vlcPortErr;
 
-    const webPortErr = validatePort(form.webPort);
+    const webPortErr = validatePort(form.webPort, limits);
     if (webPortErr) nextErrors.webPort = webPortErr;
 
     const threshold = Number(form.thresholdPercent);
     if (
       !Number.isFinite(threshold) ||
-      threshold < DEFAULTS.MIN_SYNC_THRESHOLD_PERCENT ||
-      threshold > DEFAULTS.MAX_SYNC_THRESHOLD_PERCENT
+      threshold < limits.minSyncThresholdPercent ||
+      threshold > limits.maxSyncThresholdPercent
     ) {
-      nextErrors.thresholdPercent = `Enter a value between ${DEFAULTS.MIN_SYNC_THRESHOLD_PERCENT}% and ${DEFAULTS.MAX_SYNC_THRESHOLD_PERCENT}%.`;
+      nextErrors.thresholdPercent = `Enter a value between ${limits.minSyncThresholdPercent}% and ${limits.maxSyncThresholdPercent}%.`;
     }
 
     const pollSec = Number(form.pollIntervalSeconds);
-    const minSec = DEFAULTS.MIN_POLL_INTERVAL_MS / 1000;
-    const maxSec = DEFAULTS.MAX_POLL_INTERVAL_MS / 1000;
+    const minSec = limits.minPollIntervalMs / 1000;
+    const maxSec = limits.maxPollIntervalMs / 1000;
     if (!Number.isFinite(pollSec) || pollSec < minSec || pollSec > maxSec) {
       nextErrors.pollIntervalSeconds = `Enter a value between ${minSec}s and ${maxSec}s.`;
     }
 
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
-  }, [form]);
+  }, [form, limits]);
 
   const saveSettings = useCallback(async (): Promise<boolean> => {
-    if (!window.api || !validate()) return false;
+    if (!isDesktopRuntime() || !validate()) return false;
 
     setSaving(true);
     setSaveMessage(null);
@@ -136,7 +137,7 @@ export function useSettings() {
     try {
       const patch: AppSettingsPatch = {
         vlc: {
-          host: form.vlcHost.trim() || DEFAULTS.VLC_HOST,
+          host: form.vlcHost.trim() || defaults.vlcHost,
           port: Number(form.vlcPort),
           password: form.vlcPassword,
         },
@@ -145,11 +146,7 @@ export function useSettings() {
           clientId: form.discordClientId.trim(),
         },
         anilist: {
-          clientId: form.anilistClientId.trim(),
-          clientSecret: form.anilistClientSecret.trim(),
-          redirectUri:
-            form.anilistRedirectUri.trim() ||
-            ANILIST_ENDPOINTS.DEFAULT_REDIRECT_URI,
+          clientId: form.anilistClientId.trim() || defaults.defaultClientId,
         },
         sync: {
           thresholdPercent: Number(form.thresholdPercent),
@@ -158,9 +155,9 @@ export function useSettings() {
         },
       };
 
-      const updated = await window.api.updateConfig(patch);
-      setForm(toFormState(updated));
-      setSaveMessage('Settings saved and services restarted.');
+      const updated = await desktopClient.updateConfig(patch);
+      setForm(toFormState(updated, defaults));
+      setSaveMessage('Settings saved and updated.');
       return true;
     } catch (err) {
       setSaveError(
@@ -170,11 +167,11 @@ export function useSettings() {
     } finally {
       setSaving(false);
     }
-  }, [form, validate]);
+  }, [defaults, form, validate]);
 
   const testVlcConnection = useCallback(async () => {
-    if (!window.api) return;
-    const portErr = validatePort(form.vlcPort);
+    if (!isDesktopRuntime()) return;
+    const portErr = validatePort(form.vlcPort, limits);
     if (portErr) {
       setErrors((prev) => ({ ...prev, vlcPort: portErr }));
       return;
@@ -183,8 +180,8 @@ export function useSettings() {
     setTestingVlc(true);
     setVlcTestResult(null);
     try {
-      const result = await window.api.testVlcConnection({
-        host: form.vlcHost.trim() || DEFAULTS.VLC_HOST,
+      const result = await desktopClient.testVlcConnection({
+        host: form.vlcHost.trim() || defaults.vlcHost,
         port: Number(form.vlcPort),
         password: form.vlcPassword,
       });
@@ -201,7 +198,7 @@ export function useSettings() {
     } finally {
       setTestingVlc(false);
     }
-  }, [form.vlcHost, form.vlcPort, form.vlcPassword]);
+  }, [defaults.vlcHost, form.vlcHost, form.vlcPort, form.vlcPassword, limits]);
 
   return {
     form,

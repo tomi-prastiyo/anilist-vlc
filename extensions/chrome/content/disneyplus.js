@@ -13,6 +13,11 @@
   if (!hostUtils || !syncClient) return;
 
   const {
+    PLAYER_TITLE_SELECTORS,
+    PLAYER_SUBTITLE_SELECTORS,
+    SLIDER_SELECTOR,
+    CLOCK_SELECTOR,
+    VOLUME_NOISE_RE,
     isGenericSiteTitle,
     parseEpisodeMetadata,
     extractFromMediaSession,
@@ -33,27 +38,8 @@
   const MEDIA_SESSION_POLL_MS = 10000;
   const MIN_MAIN_CONTENT_SECONDS = 180;
 
-  const PLAYER_TITLE_SELECTORS = [
-    '.title-field',
-    'title-field',
-    '[data-testid="video-title"]',
-    '[data-testid="player-title"]',
-  ];
-  const PLAYER_SUBTITLE_SELECTORS = [
-    '.subtitle-field',
-    'subtitle-field',
-    '[data-testid="video-subtitle"]',
-    '[data-testid="player-subtitle"]',
-  ];
-
-  const SLIDER_SELECTOR =
-    '[role="slider"], input[type="range"], progress-bar, .progress-bar';
-  const CLOCK_SELECTOR =
-    '.time-remaining-label, .time-remaining, [class*="time-remaining"], [class*="time-elapsed"], [class*="current-time"], [class*="duration"], time-remaining-label';
-
   const EXCLUDED_CONTAINER_RE =
     /up-?next|next-?episode|drawer|episodes?-?list|tray|modal|recommend|suggest|extras/i;
-  const VOLUME_NOISE_RE = /volume|mute|audio|bright/i;
   const EPISODE_LINE_RE =
     /^(?:[SM]\s*\d{1,2}\s*[:·•\-–\s]+\s*E\s*\d{1,4}|(?:Season|Musim)\s*\d{1,2}\s*[,:·•\-–\s]+(?:Episode|Eps?\.?|E)\s*\d{1,4}|(?:Episode|Eps?\.?)\s*\d{1,4})\b/i;
   const UI_NOISE_RE =

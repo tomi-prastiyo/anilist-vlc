@@ -1,13 +1,18 @@
 import { Check, Globe, MessageSquare, MonitorPlay, PlugZap } from 'lucide-react';
-import { ANILIST_ENDPOINTS } from '../../shared';
 import { useSettings } from '../../hooks/useSettings';
+import type { AppMetadata } from '../../shared';
+import { AniListCredentialsFields } from '../../components/forms/AniListCredentialsFields';
 import { AlertBanner } from '../../components/ui/AlertBanner';
 import { AniListIcon } from '../../components/ui/AniListIcon';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { FormField } from '../../components/ui/FormField';
 
-export function SettingsView() {
+interface SettingsViewProps {
+  metadata: AppMetadata;
+}
+
+export function SettingsView({ metadata }: SettingsViewProps) {
   const {
     form,
     errors,
@@ -19,7 +24,9 @@ export function SettingsView() {
     setField,
     saveSettings,
     testVlcConnection,
-  } = useSettings();
+  } = useSettings(metadata);
+
+  const { defaults, limits } = metadata;
 
   return (
     <div className="stack-md">
@@ -54,17 +61,17 @@ export function SettingsView() {
               label="Host"
               value={form.vlcHost}
               onChange={(v) => setField('vlcHost', v)}
-              placeholder="127.0.0.1"
+              placeholder={defaults.vlcHost}
             />
             <FormField
               label="HTTP Port"
               type="number"
-              min={1}
-              max={65535}
+              min={limits.portMin}
+              max={limits.portMax}
               value={form.vlcPort}
               onChange={(v) => setField('vlcPort', v)}
               error={errors.vlcPort}
-              placeholder="8080"
+              placeholder={String(defaults.vlcPort)}
             />
           </div>
           <FormField
@@ -86,8 +93,8 @@ export function SettingsView() {
           <FormField
             label="Auto-Sync Threshold (%)"
             type="number"
-            min={10}
-            max={100}
+            min={limits.minSyncThresholdPercent}
+            max={limits.maxSyncThresholdPercent}
             value={form.thresholdPercent}
             onChange={(v) => setField('thresholdPercent', v)}
             error={errors.thresholdPercent}
@@ -96,8 +103,8 @@ export function SettingsView() {
           <FormField
             label="Polling Interval (seconds)"
             type="number"
-            min={2}
-            max={60}
+            min={limits.minPollIntervalMs / 1000}
+            max={limits.maxPollIntervalMs / 1000}
             value={form.pollIntervalSeconds}
             onChange={(v) => setField('pollIntervalSeconds', v)}
             error={errors.pollIntervalSeconds}
@@ -108,8 +115,8 @@ export function SettingsView() {
           <FormField
             label="Web Extension Server Port"
             type="number"
-            min={1}
-            max={65535}
+            min={limits.portMin}
+            max={limits.portMax}
             value={form.webPort}
             onChange={(v) => setField('webPort', v)}
             error={errors.webPort}
@@ -143,33 +150,17 @@ export function SettingsView() {
       </Card>
 
       <Card
-        title="AniList OAuth Credentials"
-        subtitle="Developer app credentials used for PIN authentication"
+        title="AniList OAuth App"
+        subtitle="Public Client ID and localhost callback URL for Implicit Grant sign in"
         icon={<AniListIcon size={18} />}
       >
-        <div className="stack-sm">
-          <div className="grid-2">
-            <FormField
-              label="Client ID"
-              value={form.anilistClientId}
-              onChange={(v) => setField('anilistClientId', v)}
-              placeholder="Developer Client ID"
-            />
-            <FormField
-              label="Client Secret"
-              type="password"
-              value={form.anilistClientSecret}
-              onChange={(v) => setField('anilistClientSecret', v)}
-              placeholder="Developer Client Secret"
-            />
-          </div>
-          <FormField
-            label="Redirect URI"
-            value={form.anilistRedirectUri}
-            onChange={(v) => setField('anilistRedirectUri', v)}
-            placeholder={ANILIST_ENDPOINTS.DEFAULT_REDIRECT_URI}
-          />
-        </div>
+        <AniListCredentialsFields
+          clientId={form.anilistClientId}
+          defaultClientId={defaults.defaultClientId}
+          webPort={Number(form.webPort) || defaults.webSyncPort}
+          authCallbackPath={defaults.authCallbackPath}
+          onClientIdChange={(v) => setField('anilistClientId', v)}
+        />
       </Card>
 
       <div className="row-actions" style={{ justifyContent: 'flex-end' }}>

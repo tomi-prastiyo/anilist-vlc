@@ -14,6 +14,28 @@
     'hotstar.com',
   ];
 
+  const PLAYER_TITLE_SELECTORS = [
+    '.title-field',
+    'title-field',
+    '[data-testid="video-title"]',
+    '[data-testid*="player-title"]',
+    '[data-testid*="content-title"]',
+    '[class*="title-field"]',
+  ];
+  const PLAYER_SUBTITLE_SELECTORS = [
+    '.subtitle-field',
+    'subtitle-field',
+    '[data-testid="video-subtitle"]',
+    '[data-testid*="player-subtitle"]',
+    '[data-testid*="episode-title"]',
+    '[class*="subtitle-field"]',
+  ];
+  const SLIDER_SELECTOR =
+    '[role="slider"], input[type="range"], progress-bar, .progress-bar';
+  const CLOCK_SELECTOR =
+    '.time-remaining-label, .time-remaining, [class*="time-remaining"], [class*="time-elapsed"], [class*="current-time"], [class*="duration"], time-remaining-label';
+  const VOLUME_NOISE_RE = /volume|mute|audio|bright/i;
+
   const LEADING_BRAND_REGEX =
     /^(?:Disney\+(?:\s+Hotstar)?|Hotstar|Netflix|Prime\s+Video|Amazon\s+Prime\s+Video|Hulu|HIDIVE)\s*[-|—–·:]\s*/i;
   const COMMON_BRAND_REGEX =
@@ -139,7 +161,7 @@
     );
   }
 
-  function extractSeasonAndEpisode(text) {
+  function extractSeasonAndEpisode(text, options = {}) {
     const str = String(text || '');
     if (!str) return null;
 
@@ -184,11 +206,13 @@
       }
     }
 
-    const dashEp = str.match(/\s+-\s+(\d{1,4})(?:\s|$)/);
-    if (dashEp && dashEp.index !== undefined) {
-      const episode = parseInt(dashEp[1], 10);
-      if (episode > 0) {
-        return { season: null, episode, index: dashEp.index };
+    if (options.allowDash !== false) {
+      const dashEp = str.match(/\s+-\s+(\d{1,4})(?:\s|$)/);
+      if (dashEp && dashEp.index !== undefined) {
+        const episode = parseInt(dashEp[1], 10);
+        if (episode > 0) {
+          return { season: null, episode, index: dashEp.index };
+        }
       }
     }
 
@@ -425,6 +449,11 @@
     PENDING_TTL_MS,
     IFRAME_ORIGINS,
     BUILT_IN_HOSTS,
+    PLAYER_TITLE_SELECTORS,
+    PLAYER_SUBTITLE_SELECTORS,
+    SLIDER_SELECTOR,
+    CLOCK_SELECTOR,
+    VOLUME_NOISE_RE,
     normalizeHost,
     isValidHost,
     isBuiltInHost,
@@ -433,6 +462,7 @@
     hasAllIframeOrigins,
     stripSiteBrandSuffix,
     isGenericSiteTitle,
+    extractSeasonAndEpisode,
     parseEpisodeMetadata,
     extractFromMediaSession,
     extractTitleFromUrl,

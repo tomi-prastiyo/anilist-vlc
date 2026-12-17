@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { desktopClient, isDesktopRuntime } from '../services/desktopClient';
 import type { AppSnapshot } from '../shared';
 
 export function useAppSnapshot() {
@@ -6,25 +7,23 @@ export function useAppSnapshot() {
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
-    if (!window.api) return;
-    const data = await window.api.getSnapshot();
+    if (!isDesktopRuntime()) return;
+    const data = await desktopClient.getSnapshot();
     setSnapshot(data);
     setLoading(false);
   }, []);
 
   useEffect(() => {
-    if (!window.api) {
+    if (!isDesktopRuntime()) {
       setLoading(false);
       return;
     }
 
     void refresh();
-    const unsubscribe = window.api.onStateUpdate((nextSnapshot) => {
+    return desktopClient.onStateUpdate((nextSnapshot) => {
       setSnapshot(nextSnapshot);
       setLoading(false);
     });
-
-    return unsubscribe;
   }, [refresh]);
 
   return { snapshot, loading, refresh };

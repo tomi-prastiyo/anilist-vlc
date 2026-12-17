@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { LayoutDashboard, LogOut, MonitorPlay, Settings } from 'lucide-react';
+import { useAppMetadata } from './hooks/useAppMetadata';
 import { useAppSnapshot } from './hooks/useAppSnapshot';
+import { desktopClient, isDesktopRuntime } from './services/desktopClient';
 import { AlertBanner } from './components/ui/AlertBanner';
 import { Button } from './components/ui/Button';
 import { LoginView } from './features/auth/LoginView';
@@ -10,18 +12,26 @@ import { SettingsView } from './features/settings/SettingsView';
 type ActiveView = 'dashboard' | 'settings' | 'login';
 
 export function App() {
+  const metadata = useAppMetadata();
   const { snapshot, loading, refresh } = useAppSnapshot();
   const [view, setView] = useState<ActiveView>('dashboard');
   const [skippedLogin, setSkippedLogin] = useState(false);
 
   const isAuthenticated = Boolean(snapshot?.health.anilist.authenticated);
   const profile = snapshot?.health.anilist.profile;
-  const bridgeMissing = typeof window !== 'undefined' && !window.api;
+  const bridgeMissing = !isDesktopRuntime();
 
   const effectiveView: ActiveView =
     !loading && !isAuthenticated && !skippedLogin && view === 'dashboard'
       ? 'login'
       : view;
+
+  useEffect(() => {
+    if (isAuthenticated && view === 'login') {
+      setSkippedLogin(false);
+      setView('dashboard');
+    }
+  }, [isAuthenticated, view]);
 
   const handleAuthenticated = async () => {
     setSkippedLogin(false);
@@ -30,8 +40,8 @@ export function App() {
   };
 
   const handleLogout = async () => {
-    if (!window.api) return;
-    await window.api.logout();
+    if (bridgeMissing) return;
+    await desktopClient.logout();
     setSkippedLogin(false);
     await refresh();
     setView('login');
@@ -44,7 +54,7 @@ export function App() {
           <span className="brand-mark">
             <MonitorPlay size={18} />
           </span>
-          <span>AniList VLC Sync</span>
+          <span>{metadata.appName}</span>
         </div>
 
         <div className="header-controls">
@@ -87,7 +97,7 @@ export function App() {
             variant="ghost"
             size="sm"
             icon={<LogOut size={15} />}
-            onClick={() => window.api?.quitApp()}
+            onClick={() => desktopClient.quitApp()}
             title="Quit Application"
           >
             Quit
@@ -99,11 +109,12 @@ export function App() {
         {bridgeMissing && (
           <AlertBanner
             tone="warning"
-            message="Desktop IPC bridge not detected. Please launch the application via Electron."
+            message="Desktop IPC bridge not detected. Please launch the application via Tauri."
           />
         )}
         {effectiveView === 'login' ? (
           <LoginView
+            metadata={metadata}
             onAuthenticated={handleAuthenticated}
             onSkip={() => {
               setSkippedLogin(true);
@@ -111,10 +122,11 @@ export function App() {
             }}
           />
         ) : effectiveView === 'settings' ? (
-          <SettingsView />
+          <SettingsView metadata={metadata} />
         ) : (
           <DashboardView
             snapshot={snapshot}
+            metadata={metadata}
             onOpenLogin={() => setView('login')}
             onLogout={handleLogout}
           />
