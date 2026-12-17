@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { LayoutDashboard, LogOut, MonitorPlay, Settings } from 'lucide-react';
+import { LayoutDashboard, LogOut, Settings } from 'lucide-react';
+import hiyoriPortrait from './assets/hiyori-shiina.jpg';
 import { useAppMetadata } from './hooks/useAppMetadata';
 import { useAppSnapshot } from './hooks/useAppSnapshot';
 import { desktopClient, isDesktopRuntime } from './services/desktopClient';
@@ -48,14 +49,30 @@ export function App() {
   };
 
   return (
-    <div className="app-shell">
-      <header className="app-header">
-        <div className="brand-title">
-          <span className="brand-mark">
-            <MonitorPlay size={18} />
-          </span>
-          <span>{metadata.appName}</span>
-        </div>
+    <div className="app-root">
+      <div className="hiyori-backdrop" aria-hidden="true">
+        <img src={hiyoriPortrait} alt="" className="hiyori-backdrop-art" />
+        <span className="sakura-petal sakura-petal-1" />
+        <span className="sakura-petal sakura-petal-2" />
+        <span className="sakura-petal sakura-petal-3" />
+        <span className="sakura-petal sakura-petal-4" />
+        <span className="sakura-petal sakura-petal-5" />
+        <span className="sakura-petal sakura-petal-6" />
+      </div>
+
+      <div className="app-shell">
+        <header className="app-header">
+          <div className="brand-title">
+            <span className="brand-mark">
+              <img
+                src={hiyoriPortrait}
+                alt="Hiyori Shiina"
+                className="brand-avatar"
+              />
+            </span>
+            <span>{metadata.appName}</span>
+            <span className="theme-tag">Hiyori Edition</span>
+          </div>
 
         <div className="header-controls">
           {profile && (
@@ -132,6 +149,7 @@ export function App() {
           />
         )}
       </main>
+      </div>
     </div>
   );
 }

@@ -515,19 +515,24 @@ fn render_auth_callback_html(nonce: Option<&str>) -> String {
       display: flex;
       align-items: center;
       justify-content: center;
-      background: #0b1120;
-      color: #f8fafc;
+      background-color: #f3f7fc;
+      background-image:
+        radial-gradient(circle at 14% 18%, rgba(154, 208, 248, 0.36), transparent 48%),
+        radial-gradient(circle at 86% 16%, rgba(242, 185, 205, 0.30), transparent 44%),
+        radial-gradient(circle at 80% 88%, rgba(152, 218, 212, 0.24), transparent 46%);
+      color: #1e2b45;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       padding: 24px;
     }}
     .card {{
       max-width: 460px;
       width: 100%;
-      background: #111827;
-      border: 1px solid #1e293b;
-      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.92);
+      border: 1px solid rgba(145, 179, 214, 0.38);
+      border-radius: 16px;
       padding: 28px;
       text-align: center;
+      box-shadow: 0 12px 32px rgba(45, 76, 118, 0.1);
     }}
     .badge {{
       display: inline-block;
@@ -536,13 +541,13 @@ fn render_auth_callback_html(nonce: Option<&str>) -> String {
       font-size: 12px;
       font-weight: 600;
       margin-bottom: 14px;
-      background: rgba(2, 169, 255, 0.14);
-      color: #02a9ff;
+      background: rgba(79, 149, 214, 0.15);
+      color: #3576b8;
     }}
-    .badge.ok {{ background: rgba(16, 185, 129, 0.16); color: #10b981; }}
-    .badge.err {{ background: rgba(239, 68, 68, 0.16); color: #ef4444; }}
-    h1 {{ font-size: 18px; margin-bottom: 10px; }}
-    p {{ font-size: 14px; color: #94a3b8; line-height: 1.5; word-break: break-word; }}
+    .badge.ok {{ background: rgba(47, 150, 142, 0.16); color: #21756e; }}
+    .badge.err {{ background: rgba(200, 75, 104, 0.15); color: #a93652; }}
+    h1 {{ font-size: 18px; margin-bottom: 10px; color: #1e2b45; }}
+    p {{ font-size: 14px; color: #4c5f7d; line-height: 1.5; word-break: break-word; }}
   </style>
 </head>
 <body>

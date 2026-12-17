@@ -1,4 +1,5 @@
-import { Film, RefreshCw } from 'lucide-react';
+import { BookOpen, Film, RefreshCw } from 'lucide-react';
+import hiyoriPortrait from '../../assets/hiyori-shiina.jpg';
 import { formatClock, formatSourceLabel } from '../../shared';
 import type { NowPlayingState } from '../../shared';
 import { Button } from '../../components/ui/Button';
@@ -36,11 +37,30 @@ export function NowPlayingCard({
         subtitle="Waiting for VLC or supported browser playback"
         icon={<Film size={18} />}
       >
-        <p className="ui-card-subtitle">
-          Play an anime episode in VLC Media Player or on Crunchyroll, Bilibili,
-          Disney+ / Hotstar, YouTube (Muse / Ani-One), or any custom site to
-          start tracking.
-        </p>
+        <div className="hiyori-idle-layout">
+          <img
+            src={hiyoriPortrait}
+            alt="Hiyori Shiina"
+            className="hiyori-idle-portrait"
+          />
+          <div className="hiyori-idle-content">
+            <div className="hiyori-idle-quote">
+              <BookOpen size={15} />
+              <span>Quietly waiting for your next episode...</span>
+            </div>
+            <p className="ui-card-subtitle">
+              Play an anime episode in VLC Media Player or on supported streaming
+              platforms to start tracking automatically.
+            </p>
+            <div className="hiyori-source-chips">
+              <span className="source-chip">VLC</span>
+              <span className="source-chip">Bilibili</span>
+              <span className="source-chip">Crunchyroll</span>
+              <span className="source-chip">Disney+</span>
+              <span className="source-chip">YouTube</span>
+            </div>
+          </div>
+        </div>
       </Card>
     );
   }

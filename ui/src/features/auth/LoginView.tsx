@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, Check, ExternalLink, KeyRound } from 'lucide-react';
+import hiyoriPortrait from '../../assets/hiyori-shiina.jpg';
 import { desktopClient, isDesktopRuntime } from '../../services/desktopClient';
 import type { AppMetadata } from '../../shared';
 import { AniListCredentialsFields } from '../../components/forms/AniListCredentialsFields';
@@ -94,8 +95,15 @@ export function LoginView({
   return (
     <div className="login-container">
       <div className="login-hero">
-        <div className="brand-mark" style={{ width: 48, height: 48 }}>
-          <AniListIcon size={26} />
+        <div className="login-hiyori-wrap">
+          <img
+            src={hiyoriPortrait}
+            alt="Hiyori Shiina"
+            className="login-hiyori-portrait"
+          />
+          <span className="login-hiyori-badge" aria-hidden="true">
+            <AniListIcon size={15} />
+          </span>
         </div>
         <h2>Connect Your AniList Account</h2>
         <p>
