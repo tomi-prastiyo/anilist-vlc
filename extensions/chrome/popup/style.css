@@ -17,6 +17,9 @@
   --danger-bg: rgba(168, 68, 86, 0.11);
   --danger-ink: #893242;
   --danger-dot: #a84456;
+  --warning-bg: rgba(168, 108, 34, 0.11);
+  --warning-ink: #7d4e14;
+  --warning-border: rgba(168, 108, 34, 0.28);
   --header-scrim: linear-gradient(
     95deg,
     rgba(255, 255, 255, 0.97) 0%,
@@ -46,6 +49,9 @@
     --danger-bg: rgba(209, 108, 126, 0.15);
     --danger-ink: #e593a2;
     --danger-dot: #d16c7e;
+    --warning-bg: rgba(212, 160, 86, 0.14);
+    --warning-ink: #e2b97e;
+    --warning-border: rgba(212, 160, 86, 0.30);
     --header-scrim: linear-gradient(
       95deg,
       rgba(27, 30, 37, 0.97) 0%,
@@ -333,6 +339,16 @@ input:checked + .slider::before {
 .error-text {
   font-size: 11px;
   color: var(--danger-ink);
+}
+
+.notice-banner {
+  background: var(--warning-bg);
+  color: var(--warning-ink);
+  border: 1px solid var(--warning-border);
+  border-radius: 7px;
+  padding: 7px 9px;
+  font-size: 11px;
+  line-height: 1.38;
 }
 
 .custom-list {

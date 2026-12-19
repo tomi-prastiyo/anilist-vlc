@@ -43,10 +43,17 @@ test('Chrome extension manifest.json is valid and all referenced files exist', (
   assert.ok(backgroundSrc.includes('chrome.permissions.onAdded'));
   assert.ok(backgroundSrc.includes('GET_MEDIA_SESSION'));
   assert.ok(backgroundSrc.includes('chrome.tabs.query'));
+  assert.ok(backgroundSrc.includes('getRegisteredContentScripts'));
+  assert.ok(backgroundSrc.includes('matchOriginAsFallback'));
+  assert.ok(backgroundSrc.includes('allFrames: true'));
+  assert.ok(backgroundSrc.includes('resolveTabMetaFallback'));
+  assert.ok(backgroundSrc.includes('activeFrameByTab'));
+  assert.ok(backgroundSrc.includes('iframeNotice'));
   assert.ok(backgroundSrc.includes('lastSync'));
   assert.ok(backgroundSrc.includes('SLIDER_SELECTOR'));
   assert.ok(syncClientSrc.includes('shadowRoot'));
   assert.ok(syncClientSrc.includes('seekable'));
+  assert.ok(syncClientSrc.includes('loadedmetadata'));
   assert.equal(syncClientSrc.includes('roots.pop()'), false);
   assert.ok(syncClientSrc.includes('isBufferWindowVideo'));
   assert.ok(syncClientSrc.includes('altTitles'));
@@ -55,7 +62,11 @@ test('Chrome extension manifest.json is valid and all referenced files exist', (
   assert.ok(disneySrc.includes('isExcludedContainer'));
   assert.ok(disneySrc.includes('computeAnchoredTime'));
   assert.ok(customSiteSrc.includes('bindVideoEvents'));
+  assert.ok(customSiteSrc.includes('hasIframe'));
+  assert.ok(customSiteSrc.includes('h1HasEp'));
   assert.equal(popupSrc.includes('*://${host}/*'), false);
+  const popupHtmlSrc = fs.readFileSync(path.join(extDir, 'popup/index.html'), 'utf8');
+  assert.ok(popupHtmlSrc.includes('iframe-notice'));
 
   for (const cs of manifest.content_scripts) {
     assert.ok(cs.js.includes('shared/hostUtils.js'), `Missing hostUtils in ${cs.matches}`);
@@ -74,6 +85,14 @@ test('Chrome extension manifest.json is valid and all referenced files exist', (
 test('Chrome extension hostUtils normalizes hosts, builds explicit origins, and strips brand suffixes', () => {
   assert.equal(hostUtils.normalizeHost('https://www.disneyplus.com/id-id'), 'disneyplus.com');
   assert.equal(hostUtils.normalizeHost('https://animepahe.pw:443/anime'), 'animepahe.pw');
+  assert.equal(hostUtils.normalizeHost('https://animepahe.ch/'), 'animepahe.ch');
+  assert.equal(hostUtils.isValidHost('animepahe.ch'), true);
+  assert.deepEqual(hostUtils.buildHostOrigins('https://animepahe.ch/'), [
+    'https://animepahe.ch/*',
+    'https://*.animepahe.ch/*',
+    'http://animepahe.ch/*',
+    'http://*.animepahe.ch/*',
+  ]);
   assert.equal(hostUtils.normalizeHost('*.HiAnime.to/home'), 'hianime.to');
 
   assert.equal(hostUtils.isValidHost('disneyplus.com'), true);
@@ -173,6 +192,22 @@ test('Chrome extension hostUtils handles Disney+ titles, S1:E5, MediaSession, an
   assert.deepEqual(
     hostUtils.parseEpisodeMetadata('Magic Knight Rayearth (2026) - 10 - animepahe', '', 'animepahe'),
     { title: 'Magic Knight Rayearth (2026)', episode: '10' },
+  );
+  assert.deepEqual(
+    hostUtils.parseEpisodeMetadata(
+      'Nia Liston: The Merciless Maiden Episode 11 English Subbed',
+      '',
+      'animepahe',
+    ),
+    { title: 'Nia Liston: The Merciless Maiden', episode: '11' },
+  );
+  assert.deepEqual(
+    hostUtils.parseEpisodeMetadata(
+      'Watch Nia Liston: The Merciless Maiden Episode 11 English Subbed | Animepahe',
+      '',
+      'animepahe',
+    ),
+    { title: 'Nia Liston: The Merciless Maiden', episode: '11' },
   );
 
   assert.deepEqual(

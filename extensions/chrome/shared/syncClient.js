@@ -120,6 +120,7 @@
     video.addEventListener('play', handler);
     video.addEventListener('pause', handler);
     video.addEventListener('seeked', handler);
+    video.addEventListener('loadedmetadata', handler);
   }
 
   function startTracker({ siteKey, source, extract }) {
@@ -221,21 +222,26 @@
 
     function emitPlayback(video) {
       const length = getVideoDuration(video);
+      const time = Math.floor(video.currentTime || 0);
       if (length <= 0) return;
+      if (video.paused && time === 0 && length < 60) return;
 
       sendMessage('FRAME_PLAYBACK', {
         length,
-        time: Math.floor(video.currentTime || 0),
+        time,
         state: video.paused ? 'paused' : 'playing',
       });
     }
 
-    setInterval(() => {
+    function runTick() {
       const video = findActiveVideo(document);
       if (!video) return;
       bindVideoEvents(video, () => true, emitPlayback);
       emitPlayback(video);
-    }, HEARTBEAT_MS);
+    }
+
+    setInterval(runTick, HEARTBEAT_MS);
+    setTimeout(runTick, 1000);
   }
 
   window.AniListWebSync = {

@@ -120,6 +120,8 @@ function renderCustomSites(sites) {
 function refreshDesktopStatus() {
   const badge = document.getElementById('desktop-status');
   const footer = document.querySelector('.footer');
+  const iframeNoticeEl = document.getElementById('iframe-notice');
+  const iframeToggleEl = document.getElementById('toggle-iframe-players');
   chrome.runtime.sendMessage({ type: 'CHECK_HEALTH' }, (response) => {
     const syncInfo = response?.lastSync;
     if (footer) {
@@ -128,6 +130,18 @@ function refreshDesktopStatus() {
         footer.textContent = `Syncing (${syncInfo.source}): ${syncInfo.title}${epText}`;
       } else {
         footer.textContent = 'Keep AniList VLC Sync running in the background.';
+      }
+    }
+
+    if (iframeNoticeEl) {
+      const notice = response?.iframeNotice;
+      if (notice?.title && !iframeToggleEl?.checked) {
+        const epText = notice.episode ? ` (Ep ${notice.episode})` : '';
+        iframeNoticeEl.textContent = `Detected "${notice.title}"${epText} inside an embedded player. Turn on "Embedded Iframe Players" below to sync it.`;
+        iframeNoticeEl.hidden = false;
+      } else {
+        iframeNoticeEl.hidden = true;
+        iframeNoticeEl.textContent = '';
       }
     }
 
@@ -278,10 +292,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (hasAllIframeOrigins(grantedOrigins)) {
-      chrome.storage.local.set(
-        { enable_iframe_players: true },
-        notifyBackgroundSync,
-      );
+      const noticeEl = document.getElementById('iframe-notice');
+      if (noticeEl) {
+        noticeEl.hidden = true;
+        noticeEl.textContent = '';
+      }
+      chrome.storage.local.set({ enable_iframe_players: true }, () => {
+        notifyBackgroundSync();
+        refreshDesktopStatus();
+      });
       return;
     }
 
@@ -303,11 +322,16 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       refreshGrantedOrigins();
+      const noticeEl = document.getElementById('iframe-notice');
+      if (noticeEl) {
+        noticeEl.hidden = true;
+        noticeEl.textContent = '';
+      }
       chrome.storage.local.remove(['pending_iframe_players']);
-      chrome.storage.local.set(
-        { enable_iframe_players: true },
-        notifyBackgroundSync,
-      );
+      chrome.storage.local.set({ enable_iframe_players: true }, () => {
+        notifyBackgroundSync();
+        refreshDesktopStatus();
+      });
     });
   });
 

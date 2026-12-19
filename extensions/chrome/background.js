@@ -12,15 +12,19 @@ const {
   buildHostOrigins,
   matchesHostOrigins,
   hasAllIframeOrigins,
+  parseEpisodeMetadata,
 } = globalThis.AniListHostUtils;
 
 const META_TTL_MS = 30000;
 const LAST_SYNC_TTL_MS = 20000;
+const FRAME_PRIORITY_TTL_MS = 12000;
 const CUSTOM_SITE_SCRIPT_ID = 'custom-sites-tracker';
 const IFRAME_PLAYER_SCRIPT_ID = 'custom-iframe-player';
 
 const tabMetadata = new Map();
+const activeFrameByTab = new Map();
 let lastSyncInfo = null;
+let syncScriptsQueue = Promise.resolve();
 
 async function getDesktopBaseUrl() {
   const result = await chrome.storage.local.get(['desktop_port']);
@@ -49,7 +53,14 @@ async function postSyncPayload(payload) {
   return res.json();
 }
 
-async function syncCustomSiteScripts() {
+function syncCustomSiteScripts() {
+  syncScriptsQueue = syncScriptsQueue
+    .catch(() => {})
+    .then(() => syncCustomSiteScriptsInternal());
+  return syncScriptsQueue;
+}
+
+async function syncCustomSiteScriptsInternal() {
   if (!chrome.scripting?.registerContentScripts) return;
 
   const { custom_sites: sites, enable_iframe_players: iframeEnabled } =
@@ -67,12 +78,24 @@ async function syncCustomSiteScripts() {
         .map((s) => normalizeHost(s.host))
     : [];
 
-  try {
-    await chrome.scripting.unregisterContentScripts({
-      ids: [CUSTOM_SITE_SCRIPT_ID, IFRAME_PLAYER_SCRIPT_ID],
-    });
-  } catch {
-    // Ignore when scripts were not previously registered
+  let idsToUnregister = [CUSTOM_SITE_SCRIPT_ID, IFRAME_PLAYER_SCRIPT_ID];
+  if (chrome.scripting.getRegisteredContentScripts) {
+    try {
+      const registered = await chrome.scripting.getRegisteredContentScripts({
+        ids: [CUSTOM_SITE_SCRIPT_ID, IFRAME_PLAYER_SCRIPT_ID],
+      });
+      idsToUnregister = registered.map((entry) => entry.id);
+    } catch {
+      idsToUnregister = [CUSTOM_SITE_SCRIPT_ID, IFRAME_PLAYER_SCRIPT_ID];
+    }
+  }
+
+  for (const id of idsToUnregister) {
+    try {
+      await chrome.scripting.unregisterContentScripts({ ids: [id] });
+    } catch {
+      // Ignore missing IDs so unregistering one never blocks the other
+    }
   }
 
   if (enabledHosts.length === 0) {
@@ -84,35 +107,47 @@ async function syncCustomSiteScripts() {
     matches.push(...buildHostOrigins(host));
   }
 
-  const scriptsToRegister = [
-    {
-      id: CUSTOM_SITE_SCRIPT_ID,
-      matches,
-      js: ['shared/hostUtils.js', 'shared/syncClient.js', 'content/customSite.js'],
-      runAt: 'document_end',
-      allFrames: false,
-    },
-  ];
-
-  if (iframeEnabled) {
-    const hasAllHttps = await chrome.permissions
-      .contains({ origins: ['https://*/*'] })
-      .catch(() => false);
-    if (hasAllHttps) {
-      scriptsToRegister.push({
-        id: IFRAME_PLAYER_SCRIPT_ID,
-        matches: IFRAME_ORIGINS,
-        js: ['shared/syncClient.js', 'content/iframePlayer.js'],
+  try {
+    await chrome.scripting.registerContentScripts([
+      {
+        id: CUSTOM_SITE_SCRIPT_ID,
+        matches,
+        js: ['shared/hostUtils.js', 'shared/syncClient.js', 'content/customSite.js'],
         runAt: 'document_end',
-        allFrames: true,
-      });
+        allFrames: false,
+      },
+    ]);
+  } catch (err) {
+    console.warn('[AniList Web Sync] Failed to register custom site script:', err);
+  }
+
+  const iframeMatches = [];
+  if (iframeEnabled && chrome.permissions?.contains) {
+    for (const origin of IFRAME_ORIGINS) {
+      const granted = await chrome.permissions
+        .contains({ origins: [origin] })
+        .catch(() => false);
+      if (granted) {
+        iframeMatches.push(origin);
+      }
     }
   }
 
-  try {
-    await chrome.scripting.registerContentScripts(scriptsToRegister);
-  } catch {
-    // Ignore invalid match pattern errors
+  if (iframeMatches.length > 0) {
+    try {
+      await chrome.scripting.registerContentScripts([
+        {
+          id: IFRAME_PLAYER_SCRIPT_ID,
+          matches: iframeMatches,
+          js: ['shared/syncClient.js', 'content/iframePlayer.js'],
+          runAt: 'document_end',
+          allFrames: true,
+          matchOriginAsFallback: true,
+        },
+      ]);
+    } catch (err) {
+      console.warn('[AniList Web Sync] Failed to register iframe player script:', err);
+    }
   }
 
   if (chrome.tabs?.query && chrome.scripting?.executeScript) {
@@ -126,6 +161,15 @@ async function syncCustomSiteScripts() {
             files: ['shared/hostUtils.js', 'shared/syncClient.js', 'content/customSite.js'],
           })
           .catch(() => {});
+
+        if (iframeMatches.length > 0) {
+          chrome.scripting
+            .executeScript({
+              target: { tabId: tab.id, allFrames: true },
+              files: ['shared/syncClient.js', 'content/iframePlayer.js'],
+            })
+            .catch(() => {});
+        }
       }
     } catch {
       // Ignore tabs query errors
@@ -133,8 +177,48 @@ async function syncCustomSiteScripts() {
   }
 }
 
+async function resolveTabMetaFallback(tab) {
+  if (!tab || typeof tab.id !== 'number' || !tab.url) return null;
+
+  let host = '';
+  try {
+    host = normalizeHost(new URL(tab.url).hostname);
+  } catch {
+    return null;
+  }
+  if (!host || isBuiltInHost(host)) return null;
+
+  const { custom_sites: sites } = await chrome.storage.local.get(['custom_sites']);
+  const matched = Array.isArray(sites)
+    ? sites.find((site) => {
+        if (!site || site.enabled === false || !site.host) return false;
+        const h = normalizeHost(site.host);
+        return h && (host === h || host.endsWith(`.${h}`));
+      })
+    : null;
+  if (!matched) return null;
+
+  const matchedHost = normalizeHost(matched.host || host);
+  const sourceSlug =
+    (matchedHost.split('.')[0] || 'web').replace(/[^a-z0-9_-]/g, '') || 'web';
+  const parsed = parseEpisodeMetadata(tab.title || '', '', sourceSlug);
+  if (!parsed || !parsed.title) return null;
+
+  const meta = {
+    source: sourceSlug,
+    title: parsed.title,
+    episode: parsed.episode || '',
+    url: tab.url,
+    hasIframe: true,
+    updatedAt: Date.now(),
+  };
+  tabMetadata.set(tab.id, meta);
+  return meta;
+}
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabMetadata.delete(tabId);
+  activeFrameByTab.delete(tabId);
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
@@ -143,6 +227,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (existing && existing.url !== changeInfo.url) {
       tabMetadata.delete(tabId);
     }
+    activeFrameByTab.delete(tabId);
   }
 });
 
@@ -234,6 +319,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         title: request.data.title,
         episode: request.data.episode || '',
         url: request.data.url || sender.tab.url || '',
+        hasIframe: Boolean(request.data.hasIframe),
         updatedAt: Date.now(),
       });
     }
@@ -243,24 +329,53 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
   if (request.type === 'FRAME_PLAYBACK') {
     const tabId = sender?.tab?.id;
-    const meta = typeof tabId === 'number' ? tabMetadata.get(tabId) : null;
-    if (!meta || Date.now() - meta.updatedAt > META_TTL_MS) {
-      sendResponse({ success: false, ignored: true });
-      return false;
-    }
+    const frameId = typeof sender?.frameId === 'number' ? sender.frameId : -1;
+    const state = request.data?.state || 'playing';
+    const length = Number(request.data?.length || 0);
 
-    postSyncPayload({
-      source: meta.source,
-      title: meta.title,
-      episode: meta.episode,
-      length: request.data?.length || 0,
-      time: request.data?.time || 0,
-      state: request.data?.state || 'playing',
-    })
-      .then((data) => sendResponse({ success: true, data }))
-      .catch((err) =>
-        sendResponse({ success: false, error: err?.message || String(err) }),
-      );
+    (async () => {
+      let meta = typeof tabId === 'number' ? tabMetadata.get(tabId) : null;
+      if (!meta || Date.now() - meta.updatedAt > META_TTL_MS) {
+        meta = await resolveTabMetaFallback(sender?.tab);
+      }
+      if (!meta) {
+        sendResponse({ success: false, ignored: true });
+        return;
+      }
+
+      if (typeof tabId === 'number') {
+        const prevFrame = activeFrameByTab.get(tabId);
+        if (
+          prevFrame &&
+          prevFrame.frameId !== frameId &&
+          Date.now() - prevFrame.updatedAt <= FRAME_PRIORITY_TTL_MS &&
+          prevFrame.state === 'playing' &&
+          prevFrame.length >= 60 &&
+          (state !== 'playing' || length < 60)
+        ) {
+          sendResponse({ success: false, ignored: true });
+          return;
+        }
+        activeFrameByTab.set(tabId, {
+          frameId,
+          state,
+          length,
+          updatedAt: Date.now(),
+        });
+      }
+
+      const data = await postSyncPayload({
+        source: meta.source,
+        title: meta.title,
+        episode: meta.episode,
+        length,
+        time: request.data?.time || 0,
+        state,
+      });
+      sendResponse({ success: true, data });
+    })().catch((err) =>
+      sendResponse({ success: false, error: err?.message || String(err) }),
+    );
     return true;
   }
 
@@ -395,19 +510,55 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       lastSyncInfo && Date.now() - lastSyncInfo.at <= LAST_SYNC_TTL_MS
         ? lastSyncInfo
         : null;
-    getDesktopBaseUrl()
-      .then((baseUrl) => fetch(`${baseUrl}/api/health`))
-      .then((res) => res.json())
-      .then((data) =>
+
+    (async () => {
+      let iframeNotice = null;
+      const { enable_iframe_players: iframeEnabled } =
+        await chrome.storage.local.get(['enable_iframe_players']);
+      const hasAllHttps = chrome.permissions?.contains
+        ? await chrome.permissions
+            .contains({ origins: ['https://*/*'] })
+            .catch(() => false)
+        : false;
+      const iframeActive = Boolean(iframeEnabled && hasAllHttps);
+
+      if (!iframeActive) {
+        const now = Date.now();
+        let freshest = null;
+        for (const meta of tabMetadata.values()) {
+          if (meta?.hasIframe && now - meta.updatedAt <= META_TTL_MS) {
+            if (!freshest || meta.updatedAt > freshest.updatedAt) {
+              freshest = meta;
+            }
+          }
+        }
+        if (freshest?.title) {
+          iframeNotice = {
+            source: freshest.source || 'web',
+            title: freshest.title,
+            episode: freshest.episode || '',
+          };
+        }
+      }
+
+      try {
+        const baseUrl = await getDesktopBaseUrl();
+        const res = await fetch(`${baseUrl}/api/health`);
+        const data = await res.json();
         sendResponse({
           online: Boolean(data?.ok),
           data,
           lastSync: activeLastSync,
-        }),
-      )
-      .catch(() =>
-        sendResponse({ online: false, lastSync: activeLastSync }),
-      );
+          iframeNotice,
+        });
+      } catch {
+        sendResponse({
+          online: false,
+          lastSync: activeLastSync,
+          iframeNotice,
+        });
+      }
+    })();
     return true;
   }
 

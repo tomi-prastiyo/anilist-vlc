@@ -18,6 +18,8 @@
       const title = String(titleText || '').trim();
       return title ? { title, episode: '' } : null;
     });
+  const extractSeasonAndEpisode =
+    hostUtils?.extractSeasonAndEpisode || (() => null);
   const extractFromMediaSession =
     hostUtils?.extractFromMediaSession || (() => null);
 
@@ -67,6 +69,7 @@
   try {
     chrome.storage?.local.get(['custom_sites'], (result) => {
       syncSettings(result?.custom_sites);
+      if (siteEnabled) tick();
     });
 
     chrome.storage?.onChanged.addListener((changes, areaName) => {
@@ -117,13 +120,14 @@
 
     const h1Text = firstDeepText(['h1']);
     const h2Text = firstDeepText(['h2']);
+    const h1HasEp = Boolean(h1Text && extractSeasonAndEpisode(h1Text));
     const ogTitle = document
       .querySelector('meta[property="og:title"]')
       ?.getAttribute('content')
       ?.trim();
 
     const candidates = [
-      { title: h1Text, subtitle: h2Text },
+      { title: h1Text, subtitle: h1HasEp ? '' : h2Text },
       { title: ogTitle || '', subtitle: '' },
       { title: document.title || '', subtitle: '' },
     ];
@@ -245,6 +249,7 @@
         title: extracted.title,
         episode: extracted.episode,
         url: window.location.href,
+        hasIframe: Boolean(document.querySelector('iframe')),
       });
     }
   }
