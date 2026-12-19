@@ -215,6 +215,7 @@ impl MediaPlayerAdapter for VlcPlayerAdapter {
             source: "vlc".to_string(),
             raw_title,
             episode_hint: None,
+            alt_titles: Vec::new(),
             length: parse_lenient_seconds(data.length.as_ref()),
             time: parse_lenient_seconds(data.time.as_ref()),
             state,

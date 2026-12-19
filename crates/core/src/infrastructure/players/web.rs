@@ -29,12 +29,17 @@ fn safe_source_re() -> &'static Regex {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct WebSyncPayload {
     source: Option<String>,
     title: Option<Value>,
     episode: Option<Value>,
+    #[serde(default, alias = "alt_titles")]
+    alt_titles: Option<Vec<String>>,
     length: Option<Value>,
     time: Option<Value>,
+    #[serde(default, alias = "playback_rate")]
+    playback_rate: Option<Value>,
     state: Option<String>,
 }
 
@@ -42,8 +47,10 @@ struct WebPlaybackState {
     source: String,
     title: String,
     episode: String,
+    alt_titles: Vec<String>,
     length: f64,
     time: f64,
+    playback_rate: f64,
     state: PlaybackState,
     last_ping_ms: u64,
 }
@@ -54,8 +61,10 @@ impl Default for WebPlaybackState {
             source: "web".to_string(),
             title: String::new(),
             episode: String::new(),
+            alt_titles: Vec::new(),
             length: 0.0,
             time: 0.0,
+            playback_rate: 1.0,
             state: PlaybackState::Stopped,
             last_ping_ms: 0,
         }
@@ -254,12 +263,23 @@ impl MediaPlayerAdapter for WebMediaPlayerAdapter {
             return Ok(None);
         }
 
+        let mut time = playback.time;
+        if playback.state == PlaybackState::Playing {
+            let elapsed_secs =
+                (now_epoch_ms().saturating_sub(playback.last_ping_ms) as f64) / 1000.0;
+            time += elapsed_secs * playback.playback_rate;
+        }
+        if playback.length > 0.0 {
+            time = time.min(playback.length);
+        }
+
         Ok(Some(PlaybackStatus {
             source: playback.source.clone(),
             raw_title: playback.title.clone(),
             episode_hint: (!playback.episode.is_empty()).then(|| playback.episode.clone()),
+            alt_titles: playback.alt_titles.clone(),
             length: playback.length,
-            time: playback.time,
+            time: sanitize_seconds(time),
             state: playback.state,
         }))
     }
@@ -328,29 +348,51 @@ async fn handle_sync(
     };
 
     let title = raw_title.trim().to_string();
+    let alt_titles = sanitize_alt_titles(&title, payload.alt_titles);
     let episode = match payload.episode {
         Some(Value::String(s)) => s.trim().to_string(),
         Some(Value::Number(n)) => n.to_string(),
         _ => String::new(),
     };
     let length = parse_number_value(payload.length.as_ref());
-    let time = parse_number_value(payload.time.as_ref());
+    let mut time = parse_number_value(payload.time.as_ref());
+    if length > 0.0 {
+        time = time.min(length);
+    }
+    let playback_rate = parse_playback_rate(payload.playback_rate.as_ref());
     let state = match payload.state.as_deref() {
         Some("playing") => PlaybackState::Playing,
         Some("paused") => PlaybackState::Paused,
         _ => PlaybackState::Stopped,
     };
 
+    let now_ms = now_epoch_ms();
     let state_changed = {
         let mut pb = shared.playback.write().expect("web playback lock poisoned");
-        let changed = pb.state != state || pb.title != title;
+        let mut expected_time = pb.time;
+        if pb.state == PlaybackState::Playing && pb.last_ping_ms > 0 {
+            let elapsed_secs = (now_ms.saturating_sub(pb.last_ping_ms) as f64) / 1000.0;
+            expected_time += elapsed_secs * pb.playback_rate;
+            if pb.length > 0.0 {
+                expected_time = expected_time.min(pb.length);
+            }
+        }
+        let changed = pb.state != state
+            || pb.title != title
+            || pb.episode != episode
+            || pb.alt_titles != alt_titles
+            || (pb.length - length).abs() >= 2.0
+            || (pb.playback_rate - playback_rate).abs() >= 0.05
+            || (time - expected_time).abs() >= 2.5;
         pb.source = source;
         pb.title = title;
         pb.episode = episode;
+        pb.alt_titles = alt_titles;
         pb.length = length;
         pb.time = time;
+        pb.playback_rate = playback_rate;
         pb.state = state;
-        pb.last_ping_ms = now_epoch_ms();
+        pb.last_ping_ms = now_ms;
         changed
     };
 
@@ -507,19 +549,20 @@ fn render_auth_callback_html(nonce: Option<&str>) -> String {
       display: flex;
       align-items: center;
       justify-content: center;
-      background: #0b1120;
-      color: #f8fafc;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      background-color: #f6f5f0;
+      color: #1f242c;
+      font-family: 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
       padding: 24px;
     }}
     .card {{
-      max-width: 460px;
+      max-width: 440px;
       width: 100%;
-      background: #111827;
-      border: 1px solid #1e293b;
-      border-radius: 14px;
+      background: #ffffff;
+      border: 1px solid #e5e2d9;
+      border-radius: 12px;
       padding: 28px;
       text-align: center;
+      box-shadow: 0 2px 10px rgba(24, 26, 32, 0.06);
     }}
     .badge {{
       display: inline-block;
@@ -528,13 +571,13 @@ fn render_auth_callback_html(nonce: Option<&str>) -> String {
       font-size: 12px;
       font-weight: 600;
       margin-bottom: 14px;
-      background: rgba(2, 169, 255, 0.14);
-      color: #02a9ff;
+      background: rgba(59, 109, 148, 0.11);
+      color: #2c5576;
     }}
-    .badge.ok {{ background: rgba(16, 185, 129, 0.16); color: #10b981; }}
-    .badge.err {{ background: rgba(239, 68, 68, 0.16); color: #ef4444; }}
-    h1 {{ font-size: 18px; margin-bottom: 10px; }}
-    p {{ font-size: 14px; color: #94a3b8; line-height: 1.5; word-break: break-word; }}
+    .badge.ok {{ background: rgba(47, 122, 114, 0.12); color: #235e58; }}
+    .badge.err {{ background: rgba(168, 68, 86, 0.12); color: #893242; }}
+    h1 {{ font-size: 18px; margin-bottom: 10px; color: #1f242c; }}
+    p {{ font-size: 14px; color: #58606c; line-height: 1.5; word-break: break-word; }}
   </style>
 </head>
 <body>
@@ -544,6 +587,41 @@ fn render_auth_callback_html(nonce: Option<&str>) -> String {
     )
 }
 
+fn sanitize_alt_titles(primary: &str, raw: Option<Vec<String>>) -> Vec<String> {
+    const MAX_ALT_TITLES: usize = 5;
+    const MAX_ALT_TITLE_CHARS: usize = 300;
+
+    let Some(items) = raw else {
+        return Vec::new();
+    };
+
+    let primary_lower = primary.trim().to_lowercase();
+    let mut seen = std::collections::HashSet::new();
+    if !primary_lower.is_empty() {
+        seen.insert(primary_lower);
+    }
+
+    let mut out = Vec::new();
+    for item in items {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let truncated: String = trimmed.chars().take(MAX_ALT_TITLE_CHARS).collect();
+        let cleaned = truncated.trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        if seen.insert(cleaned.to_lowercase()) {
+            out.push(cleaned.to_string());
+            if out.len() >= MAX_ALT_TITLES {
+                break;
+            }
+        }
+    }
+    out
+}
+
 fn parse_number_value(val: Option<&Value>) -> f64 {
     let num = match val {
         Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
@@ -551,4 +629,17 @@ fn parse_number_value(val: Option<&Value>) -> f64 {
         _ => 0.0,
     };
     sanitize_seconds(num)
+}
+
+fn parse_playback_rate(val: Option<&Value>) -> f64 {
+    let raw = match val {
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(1.0),
+        Some(Value::String(s)) => s.trim().parse::<f64>().unwrap_or(1.0),
+        _ => 1.0,
+    };
+    if raw.is_finite() && (0.25..=4.0).contains(&raw) {
+        raw
+    } else {
+        1.0
+    }
 }

@@ -13,12 +13,20 @@ export interface SettingsFormState {
   vlcHost: string;
   vlcPort: string;
   vlcPassword: string;
+  mpcEnabled: boolean;
+  mpcHost: string;
+  mpcPort: string;
+  mpvEnabled: boolean;
+  mpvIpcPath: string;
+  desktopPlayersEnabled: boolean;
   discordEnabled: boolean;
   discordClientId: string;
   anilistClientId: string;
   thresholdPercent: string;
   pollIntervalSeconds: string;
   webPort: string;
+  notifyOnSync: boolean;
+  startMinimized: boolean;
 }
 
 export type SettingsErrors = Partial<Record<keyof SettingsFormState, string>>;
@@ -31,6 +39,12 @@ function toFormState(
     vlcHost: settings?.vlc.host || defaults.vlcHost,
     vlcPort: String(settings?.vlc.port || defaults.vlcPort),
     vlcPassword: settings?.vlc.password || '',
+    mpcEnabled: settings?.players.mpcEnabled ?? true,
+    mpcHost: settings?.players.mpcHost || defaults.mpcHost,
+    mpcPort: String(settings?.players.mpcPort || defaults.mpcPort),
+    mpvEnabled: settings?.players.mpvEnabled ?? true,
+    mpvIpcPath: settings?.players.mpvIpcPath || defaults.mpvIpcPath,
+    desktopPlayersEnabled: settings?.players.desktopPlayersEnabled ?? true,
     discordEnabled: settings?.discord.enabled ?? true,
     discordClientId: settings?.discord.clientId || '',
     anilistClientId: settings?.anilist.clientId || defaults.defaultClientId,
@@ -43,6 +57,8 @@ function toFormState(
       ),
     ),
     webPort: String(settings?.sync.webPort || defaults.webSyncPort),
+    notifyOnSync: settings?.sync.notifyOnSync ?? true,
+    startMinimized: settings?.sync.startMinimized ?? false,
   };
 }
 
@@ -105,6 +121,11 @@ export function useSettings(metadata: AppMetadata) {
     const vlcPortErr = validatePort(form.vlcPort, limits);
     if (vlcPortErr) nextErrors.vlcPort = vlcPortErr;
 
+    if (form.mpcEnabled) {
+      const mpcPortErr = validatePort(form.mpcPort, limits);
+      if (mpcPortErr) nextErrors.mpcPort = mpcPortErr;
+    }
+
     const webPortErr = validatePort(form.webPort, limits);
     if (webPortErr) nextErrors.webPort = webPortErr;
 
@@ -141,6 +162,14 @@ export function useSettings(metadata: AppMetadata) {
           port: Number(form.vlcPort),
           password: form.vlcPassword,
         },
+        players: {
+          mpcEnabled: form.mpcEnabled,
+          mpcHost: form.mpcHost.trim() || defaults.mpcHost,
+          mpcPort: Number(form.mpcPort) || defaults.mpcPort,
+          mpvEnabled: form.mpvEnabled,
+          mpvIpcPath: form.mpvIpcPath.trim() || defaults.mpvIpcPath,
+          desktopPlayersEnabled: form.desktopPlayersEnabled,
+        },
         discord: {
           enabled: form.discordEnabled,
           clientId: form.discordClientId.trim(),
@@ -152,6 +181,8 @@ export function useSettings(metadata: AppMetadata) {
           thresholdPercent: Number(form.thresholdPercent),
           pollIntervalMs: Number(form.pollIntervalSeconds) * 1000,
           webPort: Number(form.webPort),
+          notifyOnSync: form.notifyOnSync,
+          startMinimized: form.startMinimized,
         },
       };
 

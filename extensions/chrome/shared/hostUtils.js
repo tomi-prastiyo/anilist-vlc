@@ -39,7 +39,7 @@
   const LEADING_BRAND_REGEX =
     /^(?:Disney\+(?:\s+Hotstar)?|Hotstar|Netflix|Prime\s+Video|Amazon\s+Prime\s+Video|Hulu|HIDIVE)\s*[-|—–·:]\s*/i;
   const COMMON_BRAND_REGEX =
-    /\s*[-|—–·]\s*(?:Disney\+(?:\s+Hotstar)?|Hotstar|Netflix|Prime\s+Video|Amazon\s+Prime\s+Video|Hulu|HIDIVE|AnimePahe|HiAnime|AniWatch|9anime|Gogoanime)(?:\s[^-|—–·]*)?$/i;
+    /\s*[-|—–·]\s*(?:Disney\+(?:\s+Hotstar)?|Hotstar|Netflix|Prime\s+Video|Amazon\s+Prime\s+Video|Hulu|HIDIVE|Bstation|Bilibili|AnimePahe|HiAnime|AniWatch|9anime|Gogoanime)(?:\s[^-|—–·]*)?$/i;
   const GENERIC_TITLE_REGEX =
     /^(?:disney\+?(?:\s*hotstar)?|hotstar|video\s*player|player|watch|tonton|nonton|stream|home|beranda|browse|search|profiles?|loading\.{0,3})$/i;
 
@@ -142,7 +142,7 @@
     if (!cleaned) return true;
     if (GENERIC_TITLE_REGEX.test(cleaned)) return true;
 
-    const alpha = cleaned.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const alpha = cleaned.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
     if (!alpha) return true;
 
     const cleanSlug = String(sourceSlug || '')
@@ -157,7 +157,8 @@
     return (
       alpha === 'disneyplus' ||
       alpha === 'disneyplushotstar' ||
-      alpha === 'hotstar'
+      alpha === 'hotstar' ||
+      alpha === 'bstation'
     );
   }
 
@@ -418,6 +419,63 @@
     return null;
   }
 
+  function resolvePlaybackTiming({
+    videoTime = 0,
+    videoDuration = 0,
+    seekStart = 0,
+    seekEnd = 0,
+    isBufferWindow = false,
+    uiTiming = null,
+    playbackRate = 1,
+  } = {}) {
+    let time = Number.isFinite(videoTime) && videoTime > 0 ? videoTime : 0;
+    let length =
+      Number.isFinite(videoDuration) && videoDuration > 0 ? videoDuration : 0;
+    const sStart = Number.isFinite(seekStart) && seekStart > 0 ? seekStart : 0;
+    const sEnd = Number.isFinite(seekEnd) && seekEnd > 0 ? seekEnd : 0;
+
+    if (sStart >= 15 && sEnd - sStart >= 60 && time >= sStart - 2) {
+      time = Math.max(0, time - sStart);
+      length = sEnd - sStart;
+    } else if (length <= 0 && sEnd > 0) {
+      length = sEnd;
+    }
+
+    if (
+      uiTiming &&
+      Number.isFinite(uiTiming.length) &&
+      Number.isFinite(uiTiming.time) &&
+      uiTiming.length >= 60 &&
+      uiTiming.time >= 0 &&
+      uiTiming.time <= uiTiming.length + 5
+    ) {
+      const shouldUseUi =
+        length <= 0 ||
+        Boolean(isBufferWindow) ||
+        Math.abs(uiTiming.length - length) > 30 ||
+        Math.abs(uiTiming.time - time) > 15;
+      if (shouldUseUi) {
+        time = uiTiming.time;
+        length = uiTiming.length;
+      }
+    }
+
+    if (length > 0 && time > length) {
+      time = length;
+    }
+
+    const safeRate =
+      Number.isFinite(playbackRate) && playbackRate >= 0.25 && playbackRate <= 4.0
+        ? playbackRate
+        : 1;
+
+    return {
+      time: Math.round(time * 10) / 10,
+      length: Math.round(length * 10) / 10,
+      playbackRate: safeRate,
+    };
+  }
+
   function computeAnchoredTime(anchor, currentVideoTime) {
     if (!anchor || !(anchor.playerLength > 0)) return null;
 
@@ -444,6 +502,172 @@
     };
   }
 
+  const BILIBILI_DUB_SUB_REGEX =
+    /\s*\((?:(?:indo|eng|english|thai|viet|vi|malay|ms|mandarin|tagalog|jp|japanese)\s+(?:dub|sub)|(?:dub|sub)\s+(?:indo|eng|english|thai|viet|vi|malay|ms|mandarin|tagalog|jp|japanese))\)/gi;
+
+  function decodeHtmlEntities(str) {
+    const map = {
+      '&amp;': '&',
+      '&#39;': "'",
+      '&#x27;': "'",
+      '&apos;': "'",
+      '&quot;': '"',
+      '&lt;': '<',
+      '&gt;': '>',
+    };
+    return String(str || '').replace(
+      /&(?:amp|#39|#x27|apos|quot|lt|gt);/gi,
+      (m) => map[m.toLowerCase()] || m,
+    );
+  }
+
+  function extractBilibiliSeasonId(pathname) {
+    const cleanPath = String(pathname || '').split(/[?#]/)[0];
+    const match = cleanPath.match(/^\/(?:[a-z]{2}\/)?play\/(\d+)(?:\/|$)/i);
+    return match ? match[1] : '';
+  }
+
+  function extractBilibiliLocale(pathname) {
+    const cleanPath = String(pathname || '').split(/[?#]/)[0];
+    const match = cleanPath.match(/^\/([a-z]{2})\/play\/\d+/i);
+    return match ? match[1].toLowerCase() : '';
+  }
+
+  function cleanBilibiliTitle(rawTitle) {
+    const decoded = decodeHtmlEntities(rawTitle).trim();
+    if (!decoded) return '';
+    return stripSiteBrandSuffix(decoded, 'bilibili')
+      .replace(/\s+HD$/i, '')
+      .replace(BILIBILI_DUB_SUB_REGEX, '')
+      .replace(/[-|:\s]+$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function extractBilibiliTitleFromHtml(html) {
+    const source = String(html || '');
+    if (!source) return '';
+
+    const h1Match = source.match(
+      /<h1[^>]*class=["'][^"']*bstar-meta__title[^"']*["'][^>]*>([\s\S]*?)<\/h1>/i,
+    );
+    if (h1Match) {
+      const h1Clean = cleanBilibiliTitle(h1Match[1].replace(/<[^>]+>/g, ''));
+      if (h1Clean && !isGenericSiteTitle(h1Clean, 'bilibili')) {
+        return h1Clean;
+      }
+    }
+
+    const ogMatch =
+      source.match(
+        /<meta[^>]*property=["']og:title["'][^>]*content=["']([^"']*)["']/i,
+      ) ||
+      source.match(
+        /<meta[^>]*content=["']([^"']*)["'][^>]*property=["']og:title["']/i,
+      );
+    if (ogMatch) {
+      const ogClean = cleanBilibiliTitle(ogMatch[1]);
+      if (ogClean && !isGenericSiteTitle(ogClean, 'bilibili')) {
+        return ogClean;
+      }
+    }
+
+    const titleMatch = source.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    if (titleMatch) {
+      const stripped = stripSiteBrandSuffix(
+        decodeHtmlEntities(titleMatch[1]),
+        'bilibili',
+      );
+      const extracted = extractSeasonAndEpisode(stripped);
+      let base = extracted ? stripped.slice(0, extracted.index) : stripped;
+      base = cleanBilibiliTitle(base);
+      if (
+        extracted?.season &&
+        extracted.season > 1 &&
+        base &&
+        !/\b(?:season|musim|part|cour|s\d+|2nd|3rd|\d+th)\b/i.test(base)
+      ) {
+        base = `${base} Season ${extracted.season}`;
+      }
+      if (base && !isGenericSiteTitle(base, 'bilibili')) {
+        return base;
+      }
+    }
+
+    return '';
+  }
+
+  function parseBilibiliMetadata({
+    documentTitle = '',
+    metaTitle = '',
+    originName = '',
+    aliases = [],
+    activeEpisodeText = '',
+    englishTitle = '',
+  } = {}) {
+    const docStripped = stripSiteBrandSuffix(
+      decodeHtmlEntities(documentTitle),
+      'bilibili',
+    );
+    let extracted = extractSeasonAndEpisode(docStripped);
+    let docSeries = extracted
+      ? docStripped.slice(0, extracted.index)
+      : docStripped;
+
+    if (!extracted && activeEpisodeText) {
+      extracted = extractSeasonAndEpisode(
+        decodeHtmlEntities(activeEpisodeText),
+      );
+    }
+
+    let title = cleanBilibiliTitle(docSeries);
+    if (extracted?.season === 1) {
+      title = title
+        .replace(/\s+(?:Season\s*1|Musim\s*1|S0?1|M0?1)$/i, '')
+        .trim();
+    } else if (
+      extracted?.season &&
+      extracted.season > 1 &&
+      title &&
+      !/\b(?:season|musim|part|cour|s\d+|2nd|3rd|\d+th)\b/i.test(title)
+    ) {
+      title = `${title} Season ${extracted.season}`;
+    }
+
+    if (!title || isGenericSiteTitle(title, 'bilibili')) {
+      title = cleanBilibiliTitle(metaTitle);
+    }
+    if (!title || isGenericSiteTitle(title, 'bilibili')) {
+      return null;
+    }
+
+    const episode = extracted?.episode ? String(extracted.episode) : '';
+    const altTitles = [];
+    const seen = new Set([title.toLowerCase()]);
+
+    const pushAlt = (candidate) => {
+      if (altTitles.length >= 5) return;
+      const trimmed = String(candidate || '').trim();
+      if (!trimmed || isGenericSiteTitle(trimmed, 'bilibili')) return;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        altTitles.push(trimmed);
+      }
+    };
+
+    pushAlt(cleanBilibiliTitle(englishTitle));
+    pushAlt(decodeHtmlEntities(originName));
+    if (Array.isArray(aliases)) {
+      for (const alias of aliases) {
+        pushAlt(decodeHtmlEntities(alias));
+      }
+    }
+    pushAlt(cleanBilibiliTitle(metaTitle));
+
+    return { title, episode, altTitles };
+  }
+
   const utils = {
     DEFAULT_PORT,
     PENDING_TTL_MS,
@@ -468,7 +692,14 @@
     extractTitleFromUrl,
     parseClockToSeconds,
     parseAriaTimeText,
+    resolvePlaybackTiming,
     computeAnchoredTime,
+    decodeHtmlEntities,
+    extractBilibiliSeasonId,
+    extractBilibiliLocale,
+    cleanBilibiliTitle,
+    extractBilibiliTitleFromHtml,
+    parseBilibiliMetadata,
   };
 
   root.AniListHostUtils = utils;

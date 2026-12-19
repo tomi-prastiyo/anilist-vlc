@@ -10,6 +10,8 @@ impl AppInfo {
     pub const CONFIG_DIR: &'static str = ".anilist-vlc";
     pub const CONFIG_FILE: &'static str = "config.json";
     pub const CACHE_FILE: &'static str = "cache.json";
+    pub const MAPPINGS_FILE: &'static str = "mappings.json";
+    pub const HISTORY_FILE: &'static str = "history.json";
     pub const LOG_DIR: &'static str = "logs";
 }
 
@@ -47,6 +49,14 @@ impl Defaults {
     pub const VLC_PORT: u16 = 8080;
     pub const VLC_TIMEOUT_MS: u64 = 2_000;
     pub const VLC_MAX_OFFLINE_BACKOFF_MS: u64 = 20_000;
+    pub const MPC_HOST: &'static str = "127.0.0.1";
+    pub const MPC_PORT: u16 = 13_579;
+    pub const MPC_TIMEOUT_MS: u64 = 1_500;
+    #[cfg(windows)]
+    pub const MPV_IPC_PATH: &'static str = r"\\.\pipe\mpvsocket";
+    #[cfg(not(windows))]
+    pub const MPV_IPC_PATH: &'static str = "/tmp/mpvsocket";
+    pub const MPV_TIMEOUT_MS: u64 = 1_500;
     pub const WEB_SYNC_HOST: &'static str = "127.0.0.1";
     pub const WEB_SYNC_PORT: u16 = 47_392;
     pub const WEB_STALE_TIMEOUT_MS: u64 = 15_000;
@@ -61,8 +71,8 @@ impl Defaults {
     pub const EPISODE_DURATION_TOLERANCE_MINUTES: u64 = 10;
     pub const MIN_MOVIE_DURATION_MINUTES: u64 = 50;
     pub const DURATION_BUCKET_STEP_SECONDS: f64 = 900.0;
-    pub const MAX_SYNC_HISTORY: usize = 20;
-    pub const DISCORD_SEEK_DRIFT_SECONDS: i64 = 10;
+    pub const MAX_SYNC_HISTORY: usize = 50;
+    pub const DISCORD_SEEK_DRIFT_SECONDS: i64 = 3;
     pub const DISCORD_RECONNECT_BASE_MS: u64 = 5_000;
     pub const DISCORD_RECONNECT_MAX_MS: u64 = 60_000;
     pub const DISCORD_IO_TIMEOUT_MS: u64 = 3_000;
@@ -83,6 +93,8 @@ impl ValidationLimits {
     pub const MAX_POLL_INTERVAL_MS: u64 = 60_000;
     pub const MIN_SYNC_THRESHOLD_PERCENT: u8 = 10;
     pub const MAX_SYNC_THRESHOLD_PERCENT: u8 = 100;
+    pub const MIN_EPISODE_OFFSET: i32 = -2000;
+    pub const MAX_EPISODE_OFFSET: i32 = 2000;
 }
 
 /// Cache TTLs and capacity limits.
@@ -181,6 +193,23 @@ impl Default for ScoringConfig {
 pub fn source_labels() -> BTreeMap<String, String> {
     BTreeMap::from([
         ("vlc".to_string(), "VLC".to_string()),
+        ("mpchc".to_string(), "MPC-HC".to_string()),
+        ("mpcbe".to_string(), "MPC-BE".to_string()),
+        ("mpcqt".to_string(), "MPC-QT".to_string()),
+        ("mpv".to_string(), "mpv".to_string()),
+        ("potplayer".to_string(), "PotPlayer".to_string()),
+        ("wmp".to_string(), "Media Player".to_string()),
+        ("movies_tv".to_string(), "Movies & TV".to_string()),
+        ("kodi".to_string(), "Kodi".to_string()),
+        ("jellyfin".to_string(), "Jellyfin".to_string()),
+        ("plex".to_string(), "Plex".to_string()),
+        ("screenbox".to_string(), "Screenbox".to_string()),
+        ("gom".to_string(), "GOM Player".to_string()),
+        ("kmplayer".to_string(), "KMPlayer".to_string()),
+        ("smplayer".to_string(), "SMPlayer".to_string()),
+        ("bsplayer".to_string(), "BS.Player".to_string()),
+        ("haruna".to_string(), "Haruna".to_string()),
+        ("desktop".to_string(), "Desktop Player".to_string()),
         ("bilibili".to_string(), "Bilibili".to_string()),
         ("crunchyroll".to_string(), "Crunchyroll".to_string()),
         ("youtube".to_string(), "YouTube".to_string()),
@@ -195,6 +224,9 @@ pub fn source_labels() -> BTreeMap<String, String> {
 pub struct MetadataDefaults {
     pub vlc_host: String,
     pub vlc_port: u16,
+    pub mpc_host: String,
+    pub mpc_port: u16,
+    pub mpv_ipc_path: String,
     pub web_sync_port: u16,
     pub poll_interval_ms: u64,
     pub sync_threshold_percent: u8,
@@ -231,6 +263,9 @@ impl Default for AppMetadata {
             defaults: MetadataDefaults {
                 vlc_host: Defaults::VLC_HOST.to_string(),
                 vlc_port: Defaults::VLC_PORT,
+                mpc_host: Defaults::MPC_HOST.to_string(),
+                mpc_port: Defaults::MPC_PORT,
+                mpv_ipc_path: Defaults::MPV_IPC_PATH.to_string(),
                 web_sync_port: Defaults::WEB_SYNC_PORT,
                 poll_interval_ms: Defaults::POLL_INTERVAL_MS,
                 sync_threshold_percent: Defaults::SYNC_THRESHOLD_PERCENT,

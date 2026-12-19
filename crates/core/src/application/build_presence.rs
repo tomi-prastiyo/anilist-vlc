@@ -114,9 +114,10 @@ impl BuildPresenceUseCase {
         );
 
         let (start_timestamp, end_timestamp) = if is_playing && playback.length > 0.0 {
-            let start = now_sec - playback.time.round() as i64;
-            let remaining = (playback.length - playback.time).max(0.0).round() as i64;
-            (Some(start), Some(now_sec + remaining))
+            let clamped_time = playback.time.clamp(0.0, playback.length);
+            let start = now_sec - clamped_time.round() as i64;
+            let end = start + playback.length.round() as i64;
+            (Some(start), Some(end))
         } else {
             (None, None)
         };

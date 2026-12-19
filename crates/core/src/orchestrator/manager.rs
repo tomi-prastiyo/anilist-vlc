@@ -1,11 +1,17 @@
+use crate::application::sync_progress::current_fuzzy_date;
 use crate::application::{
     AnimeTitleParser, BuildPresenceUseCase, MediaResolverService, SyncProgressUseCase,
 };
-use crate::config::defaults::{AppMetadata, Defaults, ScoringConfig};
-use crate::config::{AppSettings, AppSettingsPatch, ConfigStore, VlcSettings};
+use crate::config::defaults::{AppInfo, AppMetadata, Defaults, ScoringConfig};
+use crate::config::{
+    AppSettings, AppSettingsPatch, ConfigStore, HistoryStore, SyncPreferencesPatch,
+    TitleMappingRule, TitleMappingStore, VlcSettings,
+};
 use crate::domain::models::{
-    AniListHealth, AppSnapshot, AuthProfile, ConnectionStatus, DiscordHealth, HealthSnapshot,
-    ServiceHealth, SyncProgressResult, VlcHealth, VlcTestResult, WebHealth,
+    AniListHealth, AppSnapshot, AuthProfile, ConnectionStatus, DiscordHealth,
+    ExternalPlayersHealth, FuzzyDate, HealthSnapshot, MediaInfo, MediaListStatus,
+    SaveProgressDates, ServiceHealth, SyncProgressResult, UpdateLibraryEntryInput,
+    UserLibraryResponse, UserMediaListEntry, VlcHealth, VlcTestResult, WebHealth,
 };
 use crate::domain::ports::{
     AnimeClient, AuthCallbackHandler, AuthService, MediaPlayerAdapter, PresenceService,
@@ -16,8 +22,11 @@ use crate::infrastructure::anilist::{AniListAuthService, AniListClient};
 use crate::infrastructure::cache::DiskCacheStore;
 use crate::infrastructure::discord::DiscordPresenceAdapter;
 use crate::infrastructure::http::build_http_client;
+use crate::infrastructure::players::mpc::MpcConfig;
+use crate::infrastructure::players::mpv::MpvConfig;
 use crate::infrastructure::players::{
-    MultiMediaPlayerAdapter, VlcPlayerAdapter, WebMediaPlayerAdapter,
+    DesktopMediaAdapter, MpcPlayerAdapter, MpvPlayerAdapter, MultiMediaPlayerAdapter,
+    VlcPlayerAdapter, WebMediaPlayerAdapter,
 };
 use crate::infrastructure::rate_limit::RateLimitManager;
 use crate::infrastructure::translator::GoogleTranslateAdapter;
@@ -32,6 +41,9 @@ pub type AuthCompletedFn = Arc<dyn Fn() + Send + Sync>;
 
 struct RunningServices {
     vlc_adapter: Arc<VlcPlayerAdapter>,
+    mpc_adapter: Arc<MpcPlayerAdapter>,
+    mpv_adapter: Arc<MpvPlayerAdapter>,
+    desktop_adapter: Arc<DesktopMediaAdapter>,
     web_adapter: Arc<WebMediaPlayerAdapter>,
     discord_adapter: Arc<DiscordPresenceAdapter>,
     orchestrator: Arc<SyncOrchestrator>,
@@ -41,6 +53,8 @@ struct RunningServices {
 /// Coordinates lifecycle, dependency wiring, and granular hot-reload for all backend services.
 pub struct ServiceManager {
     config_store: Arc<ConfigStore>,
+    mapping_store: Arc<TitleMappingStore>,
+    history_store: Arc<HistoryStore>,
     http: reqwest::Client,
     rate_limit: Arc<RateLimitManager>,
     ani_list_client: Arc<AniListClient>,
@@ -61,6 +75,9 @@ pub struct ServiceManager {
 #[derive(Default)]
 struct HealthHandles {
     vlc: Option<Arc<VlcPlayerAdapter>>,
+    mpc: Option<Arc<MpcPlayerAdapter>>,
+    mpv: Option<Arc<MpvPlayerAdapter>>,
+    desktop: Option<Arc<DesktopMediaAdapter>>,
     web: Option<Arc<WebMediaPlayerAdapter>>,
     discord: Option<Arc<DiscordPresenceAdapter>>,
 }
@@ -107,6 +124,20 @@ impl ServiceManager {
         let wake_notify = Arc::new(Notify::new());
         let health_handles = Arc::new(RwLock::new(HealthHandles::default()));
 
+        let config_dir = config_store
+            .path()
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let mapping_store = Arc::new(TitleMappingStore::new_at(
+            config_dir.join(AppInfo::MAPPINGS_FILE),
+        ));
+        let history_store = Arc::new(HistoryStore::new_at(
+            config_dir.join(AppInfo::HISTORY_FILE),
+            Defaults::MAX_SYNC_HISTORY,
+        ));
+        let loaded_history = history_store.load();
+
         let initial_snapshot = AppSnapshot {
             health: build_health_from(
                 &settings,
@@ -115,12 +146,15 @@ impl ServiceManager {
             ),
             now_playing: None,
             rate_limit: rate_limit.get_info(),
-            sync_history: Vec::new(),
+            sync_history: loaded_history,
+            auto_sync_paused: settings.sync.auto_sync_paused,
         };
         let (snapshot_tx, _) = watch::channel(initial_snapshot);
 
         Ok(Arc::new(Self {
             config_store,
+            mapping_store,
+            history_store,
             http,
             rate_limit,
             ani_list_client,
@@ -181,6 +215,29 @@ impl ServiceManager {
             latest.vlc.clone(),
             latest.sync.poll_interval_ms,
         ));
+        let mpc_adapter = Arc::new(MpcPlayerAdapter::new(
+            self.http.clone(),
+            MpcConfig {
+                enabled: latest.players.mpc_enabled,
+                host: latest.players.mpc_host.clone(),
+                port: latest.players.mpc_port,
+            },
+            latest.sync.poll_interval_ms,
+        ));
+        let mpv_adapter = Arc::new(MpvPlayerAdapter::new(
+            MpvConfig {
+                enabled: latest.players.mpv_enabled,
+                ipc_path: latest.players.mpv_ipc_path.clone(),
+            },
+            latest.sync.poll_interval_ms,
+        ));
+        let mpc_for_skip = Arc::clone(&mpc_adapter);
+        let mpv_for_skip = Arc::clone(&mpv_adapter);
+        let desktop_adapter = Arc::new(DesktopMediaAdapter::new(
+            latest.players.desktop_players_enabled,
+            Arc::new(move || mpc_for_skip.is_connected()),
+            Arc::new(move || mpv_for_skip.is_connected()),
+        ));
         let auth_bridge = Arc::new(ServiceAuthCallbackBridge {
             manager: Arc::downgrade(self),
         });
@@ -193,6 +250,9 @@ impl ServiceManager {
 
         let media_player = Arc::new(MultiMediaPlayerAdapter::new(vec![
             vlc_adapter.clone(),
+            mpc_adapter.clone(),
+            mpv_adapter.clone(),
+            desktop_adapter.clone(),
             web_adapter.clone(),
         ]));
 
@@ -216,6 +276,9 @@ impl ServiceManager {
                 .write()
                 .expect("health handles lock poisoned");
             handles.vlc = Some(Arc::clone(&vlc_adapter));
+            handles.mpc = Some(Arc::clone(&mpc_adapter));
+            handles.mpv = Some(Arc::clone(&mpv_adapter));
+            handles.desktop = Some(Arc::clone(&desktop_adapter));
             handles.web = Some(Arc::clone(&web_adapter));
             handles.discord = Some(Arc::clone(&discord_adapter));
         }
@@ -250,6 +313,8 @@ impl ServiceManager {
             wake_notify: Arc::clone(&self.wake_notify),
             on_snapshot_change: Some(on_snapshot_change),
             max_sync_history: Defaults::MAX_SYNC_HISTORY,
+            mapping_store: Some(Arc::clone(&self.mapping_store)),
+            history_store: Some(Arc::clone(&self.history_store)),
         });
 
         let mut rate_rx = self.rate_limit.subscribe();
@@ -268,6 +333,9 @@ impl ServiceManager {
 
         *self.running.lock().await = Some(RunningServices {
             vlc_adapter,
+            mpc_adapter,
+            mpv_adapter,
+            desktop_adapter,
             web_adapter,
             discord_adapter,
             orchestrator,
@@ -285,6 +353,9 @@ impl ServiceManager {
                 .write()
                 .expect("health handles lock poisoned");
             handles.vlc = None;
+            handles.mpc = None;
+            handles.mpv = None;
+            handles.desktop = None;
             handles.web = None;
             handles.discord = None;
         }
@@ -321,16 +392,19 @@ impl ServiceManager {
             }
         }
 
-        let (vlc, web, discord, orch) = {
+        let (vlc, mpc, mpv, desktop, web, discord, orch) = {
             let guard = self.running.lock().await;
             match guard.as_ref() {
                 Some(rt) => (
                     Some(Arc::clone(&rt.vlc_adapter)),
+                    Some(Arc::clone(&rt.mpc_adapter)),
+                    Some(Arc::clone(&rt.mpv_adapter)),
+                    Some(Arc::clone(&rt.desktop_adapter)),
                     Some(Arc::clone(&rt.web_adapter)),
                     Some(Arc::clone(&rt.discord_adapter)),
                     Some(Arc::clone(&rt.orchestrator)),
                 ),
-                None => (None, None, None, None),
+                None => (None, None, None, None, None, None, None),
             }
         };
 
@@ -341,6 +415,38 @@ impl ServiceManager {
         } else if prev.sync.poll_interval_ms != updated.sync.poll_interval_ms {
             if let Some(ref vlc) = vlc {
                 vlc.update_poll_base(updated.sync.poll_interval_ms);
+            }
+        }
+
+        if prev.players != updated.players {
+            if let Some(ref mpc) = mpc {
+                mpc.update_config(
+                    MpcConfig {
+                        enabled: updated.players.mpc_enabled,
+                        host: updated.players.mpc_host.clone(),
+                        port: updated.players.mpc_port,
+                    },
+                    updated.sync.poll_interval_ms,
+                );
+            }
+            if let Some(ref mpv) = mpv {
+                mpv.update_config(
+                    MpvConfig {
+                        enabled: updated.players.mpv_enabled,
+                        ipc_path: updated.players.mpv_ipc_path.clone(),
+                    },
+                    updated.sync.poll_interval_ms,
+                );
+            }
+            if let Some(ref desktop) = desktop {
+                desktop.set_enabled(updated.players.desktop_players_enabled);
+            }
+        } else if prev.sync.poll_interval_ms != updated.sync.poll_interval_ms {
+            if let Some(ref mpc) = mpc {
+                mpc.update_poll_base(updated.sync.poll_interval_ms);
+            }
+            if let Some(ref mpv) = mpv {
+                mpv.update_poll_base(updated.sync.poll_interval_ms);
             }
         }
 
@@ -359,8 +465,10 @@ impl ServiceManager {
         if let Some(ref orch) = orch {
             orch.notify_health_changed();
             if prev.vlc != updated.vlc
+                || prev.players != updated.players
                 || prev.anilist != updated.anilist
                 || prev.sync.threshold_percent != updated.sync.threshold_percent
+                || prev.sync.auto_sync_paused != updated.sync.auto_sync_paused
             {
                 orch.trigger_immediate_poll();
             }
@@ -411,6 +519,204 @@ impl ServiceManager {
         }
     }
 
+    pub async fn search_media(&self, query: &str) -> AppResult<Vec<MediaInfo>> {
+        self.media_resolver.search_media(query).await
+    }
+
+    pub async fn override_current_media(
+        &self,
+        media_id: i64,
+        episode_offset: i32,
+        remember_mapping: bool,
+    ) -> AppResult<AppSnapshot> {
+        let orch = {
+            let guard = self.running.lock().await;
+            guard.as_ref().map(|rt| Arc::clone(&rt.orchestrator))
+        }
+        .ok_or_else(|| AppError::Validation("Background services are not running.".to_string()))?;
+        orch.override_current_media(media_id, episode_offset, remember_mapping)
+            .await
+    }
+
+    pub async fn undo_sync(&self, history_id: &str) -> AppResult<SyncProgressResult> {
+        let orch = {
+            let guard = self.running.lock().await;
+            guard.as_ref().map(|rt| Arc::clone(&rt.orchestrator))
+        }
+        .ok_or_else(|| AppError::Validation("Background services are not running.".to_string()))?;
+        orch.undo_sync(history_id).await
+    }
+
+    pub async fn set_auto_sync_paused(&self, paused: bool) -> AppResult<AppSettings> {
+        self.update_settings(AppSettingsPatch {
+            sync: Some(SyncPreferencesPatch {
+                auto_sync_paused: Some(paused),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+    }
+
+    pub fn list_title_mappings(&self) -> Vec<TitleMappingRule> {
+        self.mapping_store.list()
+    }
+
+    pub async fn delete_title_mapping(&self, key: &str) -> AppResult<Vec<TitleMappingRule>> {
+        let remaining = self.mapping_store.delete(key)?;
+        if let Some(ref rt) = *self.running.lock().await {
+            rt.orchestrator.trigger_immediate_poll();
+        }
+        Ok(remaining)
+    }
+
+    pub async fn get_user_library(&self, force_refresh: bool) -> AppResult<UserLibraryResponse> {
+        let settings = self.config_store.get_settings();
+        if !settings.anilist.is_authenticated() {
+            return Err(AppError::NotAuthenticated);
+        }
+        let user_key = settings
+            .anilist
+            .user_key()
+            .ok_or(AppError::NotAuthenticated)?;
+        let mut entries = self
+            .media_resolver
+            .get_user_list(Some(&user_key), force_refresh)
+            .await?;
+        entries.sort_by(|a, b| {
+            b.updated_at
+                .unwrap_or(0)
+                .cmp(&a.updated_at.unwrap_or(0))
+                .then_with(|| a.media.title.to_lowercase().cmp(&b.media.title.to_lowercase()))
+        });
+        Ok(UserLibraryResponse {
+            entries,
+            score_format: self.ani_list_client.score_format(),
+        })
+    }
+
+    pub async fn update_library_entry(
+        &self,
+        input: UpdateLibraryEntryInput,
+    ) -> AppResult<UserMediaListEntry> {
+        let settings = self.config_store.get_settings();
+        if !settings.anilist.is_authenticated() {
+            return Err(AppError::NotAuthenticated);
+        }
+        let user_key = settings
+            .anilist
+            .user_key()
+            .ok_or(AppError::NotAuthenticated)?;
+
+        let existing = self
+            .media_resolver
+            .get_user_list(Some(&user_key), false)
+            .await?
+            .into_iter()
+            .find(|e| e.media_id == input.media_id);
+
+        let media = match existing.as_ref() {
+            Some(entry) => entry.media.clone(),
+            None => self
+                .media_resolver
+                .resolve_by_id(input.media_id, Some(&user_key))
+                .await?
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Could not find media ID {}.", input.media_id))
+                })?
+                .media,
+        };
+
+        let clamped_progress = input.progress.map(|p| match media.episodes {
+            Some(total) if total > 0 => p.min(total),
+            _ => p,
+        });
+        let clamped_score = input.score_raw.map(|s| s.min(100));
+
+        let next_status = if let Some(explicit) = input.status {
+            Some(explicit)
+        } else if let Some(prog) = clamped_progress {
+            if media.episodes.is_some_and(|total| total > 0 && prog >= total) {
+                Some(MediaListStatus::Completed)
+            } else if existing
+                .as_ref()
+                .is_none_or(|e| e.status == MediaListStatus::Planning && prog > 0)
+            {
+                Some(MediaListStatus::Current)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let today = current_fuzzy_date();
+        let has_started = existing
+            .as_ref()
+            .and_then(|e| e.started_at.as_ref())
+            .is_some_and(FuzzyDate::is_populated);
+        let has_completed = existing
+            .as_ref()
+            .and_then(|e| e.completed_at.as_ref())
+            .is_some_and(FuzzyDate::is_populated);
+
+        let mut dates = SaveProgressDates::default();
+        if clamped_progress.is_some_and(|p| p > 0) && !has_started {
+            dates.started_at = Some(today.clone());
+        }
+        if next_status == Some(MediaListStatus::Completed) && !has_completed {
+            dates.completed_at = Some(today);
+        }
+
+        let saved = self
+            .ani_list_client
+            .update_list_entry(
+                input.media_id,
+                clamped_progress,
+                next_status,
+                clamped_score,
+                (!dates.is_empty()).then_some(dates.clone()),
+            )
+            .await?;
+
+        let updated_started = saved
+            .started_at
+            .or(dates.started_at)
+            .or_else(|| existing.as_ref().and_then(|e| e.started_at.clone()));
+        let updated_completed = saved
+            .completed_at
+            .or(dates.completed_at)
+            .or_else(|| existing.as_ref().and_then(|e| e.completed_at.clone()));
+        let effective_score = if input.score_raw.is_some() {
+            saved.score_raw.or(clamped_score.filter(|&v| v > 0))
+        } else {
+            existing.as_ref().and_then(|e| e.score_raw)
+        };
+
+        self.media_resolver.update_cached_entry_full(
+            Some(&user_key),
+            &media,
+            saved.progress,
+            saved.status,
+            effective_score,
+            input.score_raw.is_some(),
+            updated_started.clone(),
+            updated_completed.clone(),
+        );
+
+        let now_sec = crate::infrastructure::cache::now_epoch_ms() / 1000;
+        Ok(UserMediaListEntry {
+            media_id: input.media_id,
+            progress: saved.progress,
+            status: saved.status,
+            score_raw: effective_score,
+            updated_at: Some(now_sec),
+            started_at: updated_started,
+            completed_at: updated_completed,
+            media,
+        })
+    }
+
     pub async fn test_vlc_connection(&self, vlc: &VlcSettings) -> VlcTestResult {
         if let Some(ref rt) = *self.running.lock().await {
             rt.vlc_adapter.reset_backoff();
@@ -436,7 +742,8 @@ impl ServiceManager {
             health: build_health_from(&settings, &handles, None),
             now_playing: None,
             rate_limit: self.rate_limit.get_info(),
-            sync_history: Vec::new(),
+            sync_history: self.history_store.load(),
+            auto_sync_paused: settings.sync.auto_sync_paused,
         }
     }
 
@@ -525,6 +832,11 @@ fn build_health_from(
     let authenticated = settings.anilist.is_authenticated();
     let profile = settings.anilist.profile();
 
+    let enabled_count = u8::from(settings.players.mpc_enabled)
+        + u8::from(settings.players.mpv_enabled)
+        + u8::from(settings.players.desktop_players_enabled);
+    let players_health = build_external_players_health(settings, handles, enabled_count);
+
     ServiceHealth {
         vlc: VlcHealth {
             status: vlc_health.status,
@@ -532,6 +844,7 @@ fn build_health_from(
             host: settings.vlc.host.clone(),
             port: settings.vlc.port,
         },
+        players: players_health,
         web: WebHealth {
             status: web_health.status,
             message: web_health.message,
@@ -548,5 +861,68 @@ fn build_health_from(
             authenticated,
             profile,
         },
+    }
+}
+
+fn build_external_players_health(
+    settings: &AppSettings,
+    handles: &HealthHandles,
+    enabled_count: u8,
+) -> ExternalPlayersHealth {
+    if let Some(ref mpc) = handles.mpc {
+        if mpc.is_connected() {
+            let label = match mpc.active_source().as_deref() {
+                Some("mpcbe") => "MPC-BE",
+                _ => "MPC-HC",
+            };
+            return ExternalPlayersHealth {
+                status: ConnectionStatus::Online,
+                message: format!(
+                    "Connected to {label} ({}:{})",
+                    settings.players.mpc_host, settings.players.mpc_port
+                ),
+                active_player: Some(label.to_string()),
+                enabled_count,
+            };
+        }
+    }
+
+    if let Some(ref mpv) = handles.mpv {
+        if mpv.is_connected() {
+            return ExternalPlayersHealth {
+                status: ConnectionStatus::Online,
+                message: "Connected to mpv IPC".to_string(),
+                active_player: Some("mpv".to_string()),
+                enabled_count,
+            };
+        }
+    }
+
+    if let Some(ref desktop) = handles.desktop {
+        if let Some(src) = desktop.active_source() {
+            let label = crate::application::formatters::format_source_label(&src);
+            return ExternalPlayersHealth {
+                status: ConnectionStatus::Online,
+                message: format!("Tracking {label}"),
+                active_player: Some(label),
+                enabled_count,
+            };
+        }
+    }
+
+    if enabled_count == 0 {
+        return ExternalPlayersHealth {
+            status: ConnectionStatus::Unconfigured,
+            message: "Disabled in settings".to_string(),
+            active_player: None,
+            enabled_count: 0,
+        };
+    }
+
+    ExternalPlayersHealth {
+        status: ConnectionStatus::Online,
+        message: "Listening for MPC-HC, mpv, PotPlayer & Windows players".to_string(),
+        active_player: None,
+        enabled_count,
     }
 }

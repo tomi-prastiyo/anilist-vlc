@@ -120,6 +120,8 @@ function renderCustomSites(sites) {
 function refreshDesktopStatus() {
   const badge = document.getElementById('desktop-status');
   const footer = document.querySelector('.footer');
+  const iframeNoticeEl = document.getElementById('iframe-notice');
+  const iframeToggleEl = document.getElementById('toggle-iframe-players');
   chrome.runtime.sendMessage({ type: 'CHECK_HEALTH' }, (response) => {
     const syncInfo = response?.lastSync;
     if (footer) {
@@ -128,6 +130,18 @@ function refreshDesktopStatus() {
         footer.textContent = `Syncing (${syncInfo.source}): ${syncInfo.title}${epText}`;
       } else {
         footer.textContent = 'Keep AniList VLC Sync running in the background.';
+      }
+    }
+
+    if (iframeNoticeEl) {
+      const notice = response?.iframeNotice;
+      if (notice?.title && !iframeToggleEl?.checked) {
+        const epText = notice.episode ? ` (Ep ${notice.episode})` : '';
+        iframeNoticeEl.textContent = `Detected "${notice.title}"${epText} inside an embedded player. Turn on "Embedded Iframe Players" below to sync it.`;
+        iframeNoticeEl.hidden = false;
+      } else {
+        iframeNoticeEl.hidden = true;
+        iframeNoticeEl.textContent = '';
       }
     }
 
@@ -147,12 +161,18 @@ document.addEventListener('DOMContentLoaded', () => {
   const addBtn = document.getElementById('add-custom-btn');
   const errorEl = document.getElementById('custom-error');
   const iframeToggle = document.getElementById('toggle-iframe-players');
+  const hiyoriToggle = document.getElementById('toggle-hiyori-theme');
+
+  function applyHiyoriTheme(enabled) {
+    document.body.classList.toggle('no-hiyori', !enabled);
+  }
 
   const keys = [
     ...SITES.map((s) => `enable_${s.key}`),
     'desktop_port',
     'custom_sites',
     'enable_iframe_players',
+    'enable_hiyori_theme',
   ];
 
   let currentSites = [];
@@ -241,6 +261,11 @@ document.addEventListener('DOMContentLoaded', () => {
     currentSites = Array.isArray(result.custom_sites) ? result.custom_sites : [];
     renderCustomSites(currentSites);
     iframeToggle.checked = Boolean(result.enable_iframe_players);
+    if (hiyoriToggle) {
+      const hiyoriEnabled = result.enable_hiyori_theme !== false;
+      hiyoriToggle.checked = hiyoriEnabled;
+      applyHiyoriTheme(hiyoriEnabled);
+    }
     portInput.value = String(result.desktop_port || DEFAULT_PORT);
     refreshDesktopStatus();
   });
@@ -255,6 +280,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if ('enable_iframe_players' in changes) {
       iframeToggle.checked = Boolean(changes.enable_iframe_players.newValue);
+    }
+    if ('enable_hiyori_theme' in changes && hiyoriToggle) {
+      const hiyoriEnabled = changes.enable_hiyori_theme.newValue !== false;
+      hiyoriToggle.checked = hiyoriEnabled;
+      applyHiyoriTheme(hiyoriEnabled);
     }
   });
 
@@ -278,10 +308,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (hasAllIframeOrigins(grantedOrigins)) {
-      chrome.storage.local.set(
-        { enable_iframe_players: true },
-        notifyBackgroundSync,
-      );
+      const noticeEl = document.getElementById('iframe-notice');
+      if (noticeEl) {
+        noticeEl.hidden = true;
+        noticeEl.textContent = '';
+      }
+      chrome.storage.local.set({ enable_iframe_players: true }, () => {
+        notifyBackgroundSync();
+        refreshDesktopStatus();
+      });
       return;
     }
 
@@ -303,13 +338,26 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       refreshGrantedOrigins();
+      const noticeEl = document.getElementById('iframe-notice');
+      if (noticeEl) {
+        noticeEl.hidden = true;
+        noticeEl.textContent = '';
+      }
       chrome.storage.local.remove(['pending_iframe_players']);
-      chrome.storage.local.set(
-        { enable_iframe_players: true },
-        notifyBackgroundSync,
-      );
+      chrome.storage.local.set({ enable_iframe_players: true }, () => {
+        notifyBackgroundSync();
+        refreshDesktopStatus();
+      });
     });
   });
+
+  if (hiyoriToggle) {
+    hiyoriToggle.addEventListener('change', () => {
+      const enabled = hiyoriToggle.checked;
+      applyHiyoriTheme(enabled);
+      chrome.storage.local.set({ enable_hiyori_theme: enabled });
+    });
+  }
 
   portInput.addEventListener('change', () => {
     const port = Number(portInput.value);

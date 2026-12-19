@@ -1,8 +1,11 @@
 use crate::application::title_patterns::{
     duration_bucket, expand_season_shorthand, extract_season_part, extract_significant_words,
-    extract_sub_titles, is_long_single_video, normalize_title, part_strip_re, strip_year_suffix,
-    wants_movie_re, wants_music_re, wants_ova_re, wants_special_re, whitespace_re, SeasonPart,
+    extract_sub_titles, is_long_single_video, normalize_title, part_strip_re, strip_season_suffix,
+    strip_year_suffix, wants_movie_re, wants_music_re, wants_ova_re, wants_special_re,
+    whitespace_re, SeasonPart,
 };
+use regex::Regex;
+use std::sync::OnceLock;
 use crate::config::defaults::{CacheTtl, Defaults, ScoringConfig};
 use crate::domain::models::{
     AnimeReleaseStatus, FuzzyDate, MediaFormat, MediaInfo, MediaListStatus, UserIdentifier,
@@ -49,6 +52,11 @@ impl NormalizedMediaView {
                 raw_titles.push(eng.as_str());
             }
         }
+        if let Some(ref native) = media.native_title {
+            if !native.is_empty() {
+                raw_titles.push(native.as_str());
+            }
+        }
         if let Some(ref syns) = media.synonyms {
             for s in syns {
                 if !s.is_empty() {
@@ -70,9 +78,10 @@ impl NormalizedMediaView {
         }
 
         let season_part = extract_season_part(&format!(
-            "{} {}",
+            "{} {} {}",
             media.title,
-            media.english_title.as_deref().unwrap_or("")
+            media.english_title.as_deref().unwrap_or(""),
+            media.native_title.as_deref().unwrap_or("")
         ));
 
         Self {
@@ -108,8 +117,10 @@ pub struct MediaResolverService {
     scoring: ScoringConfig,
     resolved_cache: TtlCache<String, ResolvedCacheEntry>,
     user_list_cache: TtlCache<String, Arc<Vec<IndexedUserEntry>>>,
+    search_cache: TtlCache<String, Vec<MediaInfo>>,
     list_singleflight: SingleFlight<Arc<Vec<IndexedUserEntry>>>,
     resolve_singleflight: SingleFlight<Option<MediaInfo>>,
+    search_singleflight: SingleFlight<Vec<MediaInfo>>,
     disk_cache: Option<Arc<DiskCacheStore>>,
 }
 
@@ -176,8 +187,10 @@ impl MediaResolverService {
             scoring,
             resolved_cache,
             user_list_cache,
+            search_cache: TtlCache::new(60_000, 64),
             list_singleflight: SingleFlight::new(),
             resolve_singleflight: SingleFlight::new(),
+            search_singleflight: SingleFlight::new(),
             disk_cache,
         }
     }
@@ -240,6 +253,30 @@ impl MediaResolverService {
         started_at: Option<FuzzyDate>,
         completed_at: Option<FuzzyDate>,
     ) {
+        self.update_cached_entry_full(
+            user,
+            media,
+            progress,
+            status,
+            None,
+            false,
+            started_at,
+            completed_at,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_cached_entry_full(
+        &self,
+        user: Option<&UserIdentifier>,
+        media: &MediaInfo,
+        progress: u32,
+        status: MediaListStatus,
+        score_raw: Option<u32>,
+        update_score: bool,
+        started_at: Option<FuzzyDate>,
+        completed_at: Option<FuzzyDate>,
+    ) {
         let Some(user) = user else {
             return;
         };
@@ -248,11 +285,16 @@ impl MediaResolverService {
             return;
         };
 
+        let now_sec = crate::infrastructure::cache::now_epoch_ms() / 1000;
         let mut next: Vec<IndexedUserEntry> = current.as_ref().clone();
         if let Some(pos) = next.iter().position(|e| e.entry.media_id == media.id) {
             let mut updated_entry = next[pos].entry.clone();
             updated_entry.progress = progress;
             updated_entry.status = status;
+            updated_entry.updated_at = Some(now_sec);
+            if update_score {
+                updated_entry.score_raw = score_raw;
+            }
             if let Some(started) = started_at {
                 updated_entry.started_at = Some(started);
             }
@@ -267,6 +309,8 @@ impl MediaResolverService {
                     media_id: media.id,
                     progress,
                     status,
+                    score_raw: if update_score { score_raw } else { None },
+                    updated_at: Some(now_sec),
                     started_at,
                     completed_at,
                     media: media.clone(),
@@ -281,14 +325,94 @@ impl MediaResolverService {
     pub fn clear_caches(&self) {
         self.resolved_cache.clear();
         self.user_list_cache.clear();
+        self.search_cache.clear();
         if let Some(ref store) = self.disk_cache {
             let _ = store.save(&PersistentCacheSnapshot::default());
         }
     }
 
+    pub async fn search_media(&self, query: &str) -> AppResult<Vec<MediaInfo>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cache_key = trimmed.to_lowercase();
+        if let Some(cached) = self.search_cache.get(&cache_key) {
+            return Ok(cached);
+        }
+        let client = Arc::clone(&self.ani_list_client);
+        let q = trimmed.to_string();
+        let results = self
+            .search_singleflight
+            .run(cache_key.clone(), || async move {
+                client.search_anime(&q).await.map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(AppError::AniList)?;
+        self.search_cache.set(cache_key, results.clone());
+        Ok(results)
+    }
+
+    pub async fn resolve_by_id(
+        &self,
+        media_id: i64,
+        user: Option<&UserIdentifier>,
+    ) -> AppResult<Option<ResolvedMediaResult>> {
+        if let Some(u) = user {
+            if let Ok(list) = self.get_user_list(Some(u), false).await {
+                if let Some(entry) = list.into_iter().find(|e| e.media_id == media_id) {
+                    return Ok(Some(ResolvedMediaResult {
+                        media: entry.media.clone(),
+                        list_entry: Some(entry),
+                    }));
+                }
+            }
+        }
+
+        let cache_key = format!("id:{media_id}");
+        if let Some(ResolvedCacheEntry::Found(media)) = self.resolved_cache.get(&cache_key) {
+            return Ok(Some(ResolvedMediaResult {
+                media: *media,
+                list_entry: None,
+            }));
+        }
+
+        let Some(media) = self.ani_list_client.get_media_by_id(media_id).await? else {
+            return Ok(None);
+        };
+
+        self.resolved_cache
+            .set(cache_key, ResolvedCacheEntry::Found(Box::new(media.clone())));
+        self.persist_disk_cache();
+        Ok(Some(ResolvedMediaResult {
+            media,
+            list_entry: None,
+        }))
+    }
+
     pub async fn resolve(
         &self,
         raw_title: &str,
+        user: Option<&UserIdentifier>,
+        episode: Option<u32>,
+        playback_length_seconds: Option<f64>,
+        year: Option<u32>,
+    ) -> AppResult<Option<ResolvedMediaResult>> {
+        self.resolve_with_alternatives(
+            raw_title,
+            &[],
+            user,
+            episode,
+            playback_length_seconds,
+            year,
+        )
+        .await
+    }
+
+    pub async fn resolve_with_alternatives(
+        &self,
+        raw_title: &str,
+        alt_titles: &[String],
         user: Option<&UserIdentifier>,
         episode: Option<u32>,
         playback_length_seconds: Option<f64>,
@@ -300,14 +424,30 @@ impl MediaResolverService {
             return Ok(None);
         }
 
+        let mut query_titles = vec![expanded_title.clone()];
+        let mut seen_norms = HashSet::from([normalized.clone()]);
+        let mut alt_norms = Vec::new();
+        for raw_alt in alt_titles {
+            let cleaned = clean_alt_title(raw_alt);
+            let norm = normalize_title(&cleaned);
+            if !norm.is_empty() && seen_norms.insert(norm.clone()) {
+                query_titles.push(cleaned);
+                alt_norms.push(norm);
+            }
+        }
+
         let bucket = duration_bucket(episode, playback_length_seconds);
-        let cache_key = format!(
+        let mut cache_key = format!(
             "{}::{}::{}::{}",
             normalized,
             episode.map_or_else(|| "any".to_string(), |e| e.to_string()),
             bucket,
             year.map_or_else(|| "any".to_string(), |y| y.to_string())
         );
+        if !alt_norms.is_empty() {
+            cache_key.push_str("::alt:");
+            cache_key.push_str(&alt_norms.join("|"));
+        }
         let negative_key = format!(
             "nf::{cache_key}::{}",
             user.map(UserIdentifier::cache_key).unwrap_or_default()
@@ -349,7 +489,7 @@ impl MediaResolverService {
             .resolve_singleflight
             .run(flight_key, || async {
                 self.resolve_uncached(
-                    &expanded_title,
+                    &query_titles,
                     &normalized,
                     &cache_key,
                     &negative_key,
@@ -374,7 +514,7 @@ impl MediaResolverService {
     #[allow(clippy::too_many_arguments)]
     async fn resolve_uncached(
         &self,
-        expanded_title: &str,
+        query_titles: &[String],
         normalized: &str,
         cache_key: &str,
         negative_key: &str,
@@ -384,6 +524,22 @@ impl MediaResolverService {
         playback_length_seconds: Option<f64>,
         year: Option<u32>,
     ) -> AppResult<Option<MediaInfo>> {
+        let mut query_contexts: Vec<QueryMatchContext> = query_titles
+            .iter()
+            .map(|t| QueryMatchContext::new(t))
+            .collect();
+        let consensus_season = query_contexts.iter().find_map(|c| c.season_part.season);
+        let consensus_part = query_contexts.iter().find_map(|c| c.season_part.part);
+        for ctx in &mut query_contexts {
+            if ctx.season_part.season.is_none() {
+                ctx.season_part.season = consensus_season;
+            }
+            if ctx.season_part.part.is_none() {
+                ctx.season_part.part = consensus_part;
+            }
+        }
+        let ctx_refs: Vec<&QueryMatchContext> = query_contexts.iter().collect();
+
         let tier1_list: Vec<&IndexedUserEntry> = user_list
             .iter()
             .filter(|e| e.entry.status.is_tier1())
@@ -394,8 +550,8 @@ impl MediaResolverService {
             .collect();
 
         // Tier 1: Active list (CURRENT / REPEATING / PLANNING) — 0 search API calls
-        if let Some(matched) = self.find_exact_list_match(
-            expanded_title,
+        if let Some(matched) = self.find_exact_list_match_multi(
+            &ctx_refs,
             &tier1_list,
             episode,
             playback_length_seconds,
@@ -406,8 +562,8 @@ impl MediaResolverService {
         }
 
         // Tier 2: Inactive list (COMPLETED / PAUSED) — 0 search API calls
-        if let Some(matched) = self.find_exact_list_match(
-            expanded_title,
+        if let Some(matched) = self.find_exact_list_match_multi(
+            &ctx_refs,
             &tier2_list,
             episode,
             playback_length_seconds,
@@ -430,27 +586,64 @@ impl MediaResolverService {
             }
         };
 
-        let primary_query = match year {
-            Some(y) => format!("{expanded_title} ({y})"),
-            None => expanded_title.to_string(),
-        };
-        add_candidates(
-            self.ani_list_client.search_anime(&primary_query).await?,
-            &mut candidates,
-            &mut seen_ids,
-        );
+        let mut searched_norms = HashSet::new();
+        let expanded_title = &query_titles[0];
 
-        if year.is_some() && candidates.is_empty() {
+        if query_titles.len() == 1 {
+            let primary_query = match year {
+                Some(y) => format!("{expanded_title} ({y})"),
+                None => expanded_title.to_string(),
+            };
+            searched_norms.insert(normalize_title(expanded_title));
+            searched_norms.insert(normalize_title(&primary_query));
             add_candidates(
-                self.ani_list_client.search_anime(expanded_title).await?,
+                self.ani_list_client.search_anime(&primary_query).await?,
                 &mut candidates,
                 &mut seen_ids,
             );
+
+            if year.is_some() && candidates.is_empty() {
+                add_candidates(
+                    self.ani_list_client.search_anime(expanded_title).await?,
+                    &mut candidates,
+                    &mut seen_ids,
+                );
+            }
+        } else {
+            let initial_titles: Vec<String> = query_titles.iter().take(3).cloned().collect();
+            let mut initial_queries = Vec::with_capacity(initial_titles.len());
+            for title in &initial_titles {
+                let q = match year {
+                    Some(y) => format!("{title} ({y})"),
+                    None => title.clone(),
+                };
+                searched_norms.insert(normalize_title(title));
+                searched_norms.insert(normalize_title(&q));
+                initial_queries.push(q);
+            }
+
+            add_candidates(
+                self.ani_list_client
+                    .search_anime_batch(&initial_queries)
+                    .await?,
+                &mut candidates,
+                &mut seen_ids,
+            );
+
+            if year.is_some() && candidates.is_empty() {
+                add_candidates(
+                    self.ani_list_client
+                        .search_anime_batch(&initial_titles)
+                        .await?,
+                    &mut candidates,
+                    &mut seen_ids,
+                );
+            }
         }
 
-        let best_initial = self.pick_best_candidate(
+        let best_initial = self.pick_best_candidate_multi(
             &candidates,
-            expanded_title,
+            &query_contexts,
             episode,
             user_media_map,
             playback_length_seconds,
@@ -462,14 +655,31 @@ impl MediaResolverService {
             Some(ref best) => {
                 !is_compatible(&best.view.media, episode, year)
                     || best.score < self.scoring.fallback_score_threshold
+                    || (query_titles.len() > 1 && !best.has_strong_title_match)
             }
         };
 
         if needs_fallback {
-            let fallback_queries: Vec<String> = build_fallback_queries(expanded_title)
-                .into_iter()
-                .take(2)
-                .collect();
+            let max_fallbacks = if query_titles.len() > 1 { 3 } else { 2 };
+            let mut fallback_queries = Vec::new();
+
+            for extra in query_titles.iter().skip(3) {
+                let norm = normalize_title(extra);
+                if !norm.is_empty() && searched_norms.insert(norm) {
+                    fallback_queries.push(extra.clone());
+                }
+            }
+
+            for title in query_titles {
+                for fb in build_fallback_queries(title) {
+                    let norm = normalize_title(&fb);
+                    if !norm.is_empty() && searched_norms.insert(norm) {
+                        fallback_queries.push(fb);
+                    }
+                }
+            }
+
+            fallback_queries.truncate(max_fallbacks);
             if !fallback_queries.is_empty() {
                 add_candidates(
                     self.ani_list_client
@@ -484,9 +694,39 @@ impl MediaResolverService {
         // Translation fallback when search returns empty
         if candidates.is_empty() {
             let translated = self.translator.to_english(expanded_title).await;
+            let mut translated_ctx = QueryMatchContext::new(&translated);
+            if translated_ctx.season_part.season.is_none() {
+                translated_ctx.season_part.season = consensus_season;
+            }
+            if translated_ctx.season_part.part.is_none() {
+                translated_ctx.season_part.part = consensus_part;
+            }
+
+            if let Some(matched) = self
+                .find_exact_list_match_multi(
+                    &[&translated_ctx],
+                    &tier1_list,
+                    episode,
+                    playback_length_seconds,
+                    year,
+                )
+                .or_else(|| {
+                    self.find_exact_list_match_multi(
+                        &[&translated_ctx],
+                        &tier2_list,
+                        episode,
+                        playback_length_seconds,
+                        year,
+                    )
+                })
+            {
+                self.cache_found(cache_key, negative_key, matched.entry.media.clone());
+                return Ok(Some(matched.entry.media.clone()));
+            }
+
             let fuzzy_match = self
                 .find_fuzzy_list_match(
-                    &translated,
+                    &translated_ctx,
                     &tier1_list,
                     episode,
                     playback_length_seconds,
@@ -494,7 +734,7 @@ impl MediaResolverService {
                 )
                 .or_else(|| {
                     self.find_fuzzy_list_match(
-                        &translated,
+                        &translated_ctx,
                         &tier2_list,
                         episode,
                         playback_length_seconds,
@@ -507,18 +747,20 @@ impl MediaResolverService {
                 return Ok(Some(matched.entry.media.clone()));
             }
 
-            if normalize_title(&translated) != normalized {
+            let translated_norm = normalize_title(&translated);
+            if !translated_norm.is_empty() && translated_norm != normalized {
                 add_candidates(
                     self.ani_list_client.search_anime(&translated).await?,
                     &mut candidates,
                     &mut seen_ids,
                 );
+                query_contexts.push(translated_ctx);
             }
         }
 
-        let Some(best) = self.pick_best_candidate(
+        let Some(best) = self.pick_best_candidate_multi(
             &candidates,
-            expanded_title,
+            &query_contexts,
             episode,
             user_media_map,
             playback_length_seconds,
@@ -588,32 +830,56 @@ impl MediaResolverService {
         });
     }
 
-    fn pick_best_candidate<'a>(
+    fn pick_best_candidate_multi<'a>(
         &self,
         candidates: &'a [NormalizedMediaView],
-        query_title: &str,
+        query_contexts: &[QueryMatchContext],
         episode: Option<u32>,
         user_media_map: &HashMap<i64, &IndexedUserEntry>,
         playback_length_seconds: Option<f64>,
         year: Option<u32>,
     ) -> Option<ScoredView<'a>> {
-        let query_ctx = QueryMatchContext::new(query_title);
         let mut best: Option<ScoredView<'a>> = None;
 
         for view in candidates {
             let user_entry = user_media_map
                 .get(&view.media.id)
                 .map(|indexed| &indexed.entry);
-            let score = self.score_candidate(
-                view,
-                &query_ctx,
-                episode,
-                user_entry,
-                playback_length_seconds,
-                year,
-            );
-            if best.as_ref().is_none_or(|b| score > b.score) {
-                best = Some(ScoredView { view, score });
+            let mut view_best_score = i32::MIN;
+            let mut view_best_strong = false;
+
+            for query_ctx in query_contexts {
+                let (score, strong) = self.score_candidate_detailed(
+                    view,
+                    query_ctx,
+                    episode,
+                    user_entry,
+                    playback_length_seconds,
+                    year,
+                );
+                if score > view_best_score
+                    || (score == view_best_score && strong && !view_best_strong)
+                {
+                    view_best_score = score;
+                    view_best_strong = strong;
+                }
+            }
+
+            if view_best_score == i32::MIN {
+                continue;
+            }
+
+            if best.as_ref().is_none_or(|b| {
+                view_best_score > b.score
+                    || (view_best_score == b.score
+                        && view_best_strong
+                        && !b.has_strong_title_match)
+            }) {
+                best = Some(ScoredView {
+                    view,
+                    score: view_best_score,
+                    has_strong_title_match: view_best_strong,
+                });
             }
         }
 
@@ -629,6 +895,26 @@ impl MediaResolverService {
         playback_length_seconds: Option<f64>,
         year: Option<u32>,
     ) -> i32 {
+        self.score_candidate_detailed(
+            view,
+            query,
+            episode,
+            user_entry,
+            playback_length_seconds,
+            year,
+        )
+        .0
+    }
+
+    fn score_candidate_detailed(
+        &self,
+        view: &NormalizedMediaView,
+        query: &QueryMatchContext,
+        episode: Option<u32>,
+        user_entry: Option<&UserMediaListEntry>,
+        playback_length_seconds: Option<f64>,
+        year: Option<u32>,
+    ) -> (i32, bool) {
         let media = &view.media;
         let w = &self.scoring;
         let mut score = 0;
@@ -698,20 +984,23 @@ impl MediaResolverService {
             }
         }
 
-        if view
+        let has_strong_title_match = if view
             .candidate_norms
             .iter()
             .any(|ct| ct == &query.norm_query)
         {
             score += w.exact_title_bonus;
+            true
         } else if year_compatible && view.stripped_norms.iter().any(|ct| ct == &query.norm_query) {
             score += w.year_stripped_title_bonus;
+            true
         } else if query
             .sub_norms
             .iter()
             .any(|sub| !sub.is_empty() && view.candidate_norms.iter().any(|ct| ct == sub))
         {
             score += w.subtitle_exact_bonus;
+            true
         } else if !query.words.is_empty() {
             let mut max_ratio: f64 = 0.0;
             for c_words in &view.word_sets {
@@ -726,7 +1015,10 @@ impl MediaResolverService {
                 }
             }
             score += (max_ratio * f64::from(w.word_overlap_max_bonus)).round() as i32;
-        }
+            max_ratio >= 0.5
+        } else {
+            false
+        };
 
         if let Some(q_season) = query.season_part.season {
             if view.season_part.season == Some(q_season) {
@@ -758,28 +1050,17 @@ impl MediaResolverService {
             }
         }
 
-        score
+        (score, has_strong_title_match)
     }
 
-    fn find_exact_list_match<'a>(
+    fn find_exact_list_match_multi<'a>(
         &self,
-        expanded_title: &str,
+        queries: &[&QueryMatchContext],
         user_list: &[&'a IndexedUserEntry],
         episode: Option<u32>,
         playback_length_seconds: Option<f64>,
         year: Option<u32>,
     ) -> Option<&'a IndexedUserEntry> {
-        let query = QueryMatchContext::new(expanded_title);
-        let mut targets = Vec::new();
-        if !query.norm_query.is_empty() {
-            targets.push(query.norm_query.as_str());
-        }
-        for sub in &query.sub_norms {
-            if !sub.is_empty() {
-                targets.push(sub.as_str());
-            }
-        }
-
         let long_video = is_long_single_video(episode, playback_length_seconds);
         let mut matches: Vec<(&'a IndexedUserEntry, i32)> = Vec::new();
 
@@ -790,35 +1071,54 @@ impl MediaResolverService {
                 continue;
             }
 
-            let is_exact = targets.iter().any(|target| {
-                view.candidate_norms.iter().any(|c| c == target)
-                    || view.stripped_norms.iter().any(|c| c == target)
-            });
+            let mut best_entry_score: Option<i32> = None;
+            for query in queries {
+                let mut targets = Vec::new();
+                if !query.norm_query.is_empty() {
+                    targets.push(query.norm_query.as_str());
+                }
+                for sub in &query.sub_norms {
+                    if !sub.is_empty() {
+                        targets.push(sub.as_str());
+                    }
+                }
 
-            let mut is_franchise_movie = false;
-            if !is_exact
-                && long_video
-                && entry.media.format == Some(MediaFormat::Movie)
-                && entry.status.is_tier1()
-                && is_movie_duration_match(&entry.media, playback_length_seconds)
-                && !query.words.is_empty()
-            {
-                let required_overlap = query.words.len().min(2);
-                is_franchise_movie = view.word_sets.iter().any(|c_words| {
-                    let overlap = query.words.iter().filter(|w| c_words.contains(*w)).count();
-                    overlap >= required_overlap
+                let is_exact = targets.iter().any(|target| {
+                    view.candidate_norms.iter().any(|c| c == target)
+                        || view.stripped_norms.iter().any(|c| c == target)
                 });
+
+                let mut is_franchise_movie = false;
+                if !is_exact
+                    && long_video
+                    && entry.media.format == Some(MediaFormat::Movie)
+                    && entry.status.is_tier1()
+                    && is_movie_duration_match(&entry.media, playback_length_seconds)
+                    && !query.words.is_empty()
+                {
+                    let required_overlap = query.words.len().min(2);
+                    is_franchise_movie = view.word_sets.iter().any(|c_words| {
+                        let overlap = query.words.iter().filter(|w| c_words.contains(*w)).count();
+                        overlap >= required_overlap
+                    });
+                }
+
+                if is_exact || is_franchise_movie {
+                    let score = self.score_candidate(
+                        view,
+                        query,
+                        episode,
+                        Some(entry),
+                        playback_length_seconds,
+                        year,
+                    );
+                    if best_entry_score.is_none_or(|b| score > b) {
+                        best_entry_score = Some(score);
+                    }
+                }
             }
 
-            if is_exact || is_franchise_movie {
-                let score = self.score_candidate(
-                    view,
-                    &query,
-                    episode,
-                    Some(entry),
-                    playback_length_seconds,
-                    year,
-                );
+            if let Some(score) = best_entry_score {
                 matches.push((*indexed, score));
             }
         }
@@ -829,13 +1129,12 @@ impl MediaResolverService {
 
     fn find_fuzzy_list_match<'a>(
         &self,
-        query_str: &str,
+        query: &QueryMatchContext,
         user_list: &[&'a IndexedUserEntry],
         episode: Option<u32>,
         playback_length_seconds: Option<f64>,
         year: Option<u32>,
     ) -> Option<&'a IndexedUserEntry> {
-        let query = QueryMatchContext::new(query_str);
         if query.words.is_empty() {
             return None;
         }
@@ -848,24 +1147,34 @@ impl MediaResolverService {
                 continue;
             }
 
-            let mut max_overlap = 0;
+            let mut best_overlap = 0usize;
+            let mut best_ratio = 0.0_f64;
             for c_words in &view.word_sets {
+                if c_words.is_empty() {
+                    continue;
+                }
                 let overlap = query.words.iter().filter(|w| c_words.contains(*w)).count();
-                if overlap > max_overlap {
-                    max_overlap = overlap;
+                let denom = query.words.len().max(c_words.len()) as f64;
+                let ratio = overlap as f64 / denom;
+                if ratio > best_ratio || (ratio == best_ratio && overlap > best_overlap) {
+                    best_ratio = ratio;
+                    best_overlap = overlap;
                 }
             }
 
-            if max_overlap >= 1 {
+            let passes = (query.words.len() == 1 && best_overlap == 1 && best_ratio >= 1.0)
+                || (best_overlap >= 2 && best_ratio >= 0.5);
+
+            if passes {
                 let score = self.score_candidate(
                     view,
-                    &query,
+                    query,
                     episode,
                     Some(entry),
                     playback_length_seconds,
                     year,
                 );
-                candidates.push((*indexed, score, max_overlap));
+                candidates.push((*indexed, score, best_overlap));
             }
         }
 
@@ -877,6 +1186,7 @@ impl MediaResolverService {
 struct ScoredView<'a> {
     view: &'a NormalizedMediaView,
     score: i32,
+    has_strong_title_match: bool,
 }
 
 struct QueryMatchContext {
@@ -944,6 +1254,29 @@ fn is_compatible(media: &MediaInfo, episode: Option<u32>, year: Option<u32>) -> 
     is_episode_compatible(media, episode) && is_year_compatible(media, year)
 }
 
+fn dub_sub_tag_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\s*\((?:(?:indo|eng|english|thai|viet|vi|malay|ms|mandarin|tagalog|jp|japanese)\s+(?:dub|sub)|(?:dub|sub)\s+(?:indo|eng|english|thai|viet|vi|malay|ms|mandarin|tagalog))\)")
+            .expect("valid dub/sub regex")
+    })
+}
+
+fn clean_alt_title(raw: &str) -> String {
+    let decoded = raw
+        .trim()
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">");
+    let stripped = dub_sub_tag_re().replace_all(&decoded, " ");
+    let collapsed = whitespace_re().replace_all(&stripped, " ");
+    expand_season_shorthand(collapsed.trim())
+}
+
 fn build_fallback_queries(expanded_title: &str) -> Vec<String> {
     let mut queries = Vec::new();
     let mut seen = HashSet::from([normalize_title(expanded_title)]);
@@ -965,6 +1298,12 @@ fn build_fallback_queries(expanded_title: &str) -> Vec<String> {
         if !key.is_empty() && seen.insert(key) {
             queries.push(cleaned);
         }
+    }
+
+    let without_season = strip_season_suffix(expanded_title);
+    let season_key = normalize_title(&without_season);
+    if !season_key.is_empty() && seen.insert(season_key) {
+        queries.push(without_season);
     }
 
     queries

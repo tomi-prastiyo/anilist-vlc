@@ -18,20 +18,25 @@ impl MultiMediaPlayerAdapter {
 #[async_trait]
 impl MediaPlayerAdapter for MultiMediaPlayerAdapter {
     async fn get_playback_status(&self) -> AppResult<Option<PlaybackStatus>> {
+        let mut playing_no_duration: Option<PlaybackStatus> = None;
         let mut paused_status: Option<PlaybackStatus> = None;
 
         for adapter in &self.adapters {
             if let Ok(Some(status)) = adapter.get_playback_status().await {
                 if status.state == PlaybackState::Playing {
-                    return Ok(Some(status));
-                }
-                if status.state == PlaybackState::Paused && paused_status.is_none() {
+                    if status.length > 0.0 {
+                        return Ok(Some(status));
+                    }
+                    if playing_no_duration.is_none() {
+                        playing_no_duration = Some(status);
+                    }
+                } else if status.state == PlaybackState::Paused && paused_status.is_none() {
                     paused_status = Some(status);
                 }
             }
         }
 
-        Ok(paused_status)
+        Ok(playing_no_duration.or(paused_status))
     }
 
     fn get_health_status(&self) -> HealthSnapshot {

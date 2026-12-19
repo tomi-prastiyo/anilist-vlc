@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, Check, ExternalLink, KeyRound } from 'lucide-react';
+import appLogo from '../../assets/app-logo.png';
+import { HIYORI_ASSETS } from '../../shared/hiyoriTheme';
 import { desktopClient, isDesktopRuntime } from '../../services/desktopClient';
 import type { AppMetadata } from '../../shared';
 import { AniListCredentialsFields } from '../../components/forms/AniListCredentialsFields';
@@ -11,12 +13,14 @@ import { FormField } from '../../components/ui/FormField';
 
 interface LoginViewProps {
   metadata: AppMetadata;
+  hiyoriThemeEnabled: boolean;
   onAuthenticated: () => Promise<void>;
   onSkip: () => void;
 }
 
 export function LoginView({
   metadata,
+  hiyoriThemeEnabled,
   onAuthenticated,
   onSkip,
 }: LoginViewProps) {
@@ -93,15 +97,34 @@ export function LoginView({
 
   return (
     <div className="login-container">
-      <div className="login-hero">
-        <div className="brand-mark" style={{ width: 48, height: 48 }}>
-          <AniListIcon size={26} />
+      <div className="login-showcase-card">
+        {hiyoriThemeEnabled ? (
+          <div className="login-showcase-portrait-wrap">
+            <img
+              src={HIYORI_ASSETS.sakura}
+              alt="Hiyori Shiina"
+              className="login-showcase-portrait"
+            />
+            <span className="login-hiyori-badge" aria-hidden="true">
+              <AniListIcon size={15} />
+            </span>
+          </div>
+        ) : (
+          <div className="login-logo-box">
+            <img
+              src={appLogo}
+              alt="AniList VLC Sync"
+              className="login-logo-img"
+            />
+          </div>
+        )}
+        <div className="login-showcase-copy">
+          <h2>Connect Your AniList Account</h2>
+          <p>
+            Sign in with one click to automatically sync episodes from VLC and
+            supported anime streaming sites. No Client Secret required.
+          </p>
         </div>
-        <h2>Connect Your AniList Account</h2>
-        <p>
-          Sign in with one click to automatically sync episodes from VLC and
-          supported anime streaming sites. No Client Secret required.
-        </p>
       </div>
 
       <Card

@@ -7,13 +7,14 @@ use anilist_vlc_core::application::{
 };
 use anilist_vlc_core::config::defaults::AniListEndpoints;
 use anilist_vlc_core::config::{
-    AniListSettingsPatch, AppSettingsPatch, ConfigStore, SyncPreferencesPatch, VlcSettings,
+    AniListSettingsPatch, AppSettingsPatch, ConfigStore, HistoryStore, SyncPreferencesPatch,
+    TitleMappingStore, VlcSettings,
 };
 use anilist_vlc_core::domain::models::{
-    AniListHealth, AnimeReleaseStatus, AuthProfile, ConnectionStatus, DiscordHealth, FuzzyDate,
-    MediaFormat, MediaInfo, MediaListStatus, ParsedTitle, PlaybackState, PlaybackStatus,
-    RateLimitInfo, SaveProgressDates, SavedProgress, ServiceHealth, SyncStatus, UserIdentifier,
-    UserMediaListEntry, VlcHealth, WebHealth,
+    AniListHealth, AnimeReleaseStatus, AuthProfile, ConnectionStatus, DiscordHealth,
+    ExternalPlayersHealth, FuzzyDate, MediaFormat, MediaInfo, MediaListStatus, ParsedTitle,
+    PlaybackState, PlaybackStatus, RateLimitInfo, SaveProgressDates, SavedProgress, ServiceHealth,
+    SyncStatus, UserIdentifier, UserMediaListEntry, VlcHealth, WebHealth,
 };
 use anilist_vlc_core::domain::ports::{
     AnimeClient, AuthCallbackHandler, AuthService, MediaPlayerAdapter, PresenceService,
@@ -29,6 +30,7 @@ use anilist_vlc_core::infrastructure::discord::ipc::activity_to_json;
 use anilist_vlc_core::infrastructure::http::build_http_client;
 use anilist_vlc_core::infrastructure::players::{VlcPlayerAdapter, WebMediaPlayerAdapter};
 use anilist_vlc_core::infrastructure::rate_limit::RateLimitManager;
+use anilist_vlc_core::orchestrator::controller::apply_episode_offset;
 use anilist_vlc_core::orchestrator::{OrchestratorDeps, ServiceManager, SyncOrchestrator};
 use async_trait::async_trait;
 use axum::routing::post;
@@ -47,6 +49,7 @@ type SavedCall = (i64, u32, Option<MediaListStatus>, Option<SaveProgressDates>);
 struct FakeCalls {
     list: AtomicUsize,
     search: AtomicUsize,
+    by_id: AtomicUsize,
     batch_search: AtomicUsize,
     translate: AtomicUsize,
     saved: Mutex<Vec<SavedCall>>,
@@ -99,6 +102,16 @@ impl AnimeClient for FakeAniListClient {
         Ok((self.search_fn)(query))
     }
 
+    async fn get_media_by_id(&self, media_id: i64) -> AppResult<Option<MediaInfo>> {
+        self.calls.by_id.fetch_add(1, Ordering::SeqCst);
+        if let Some(entry) = (self.list_fn)().into_iter().find(|e| e.media_id == media_id) {
+            return Ok(Some(entry.media));
+        }
+        Ok((self.search_fn)(&format!("id:{media_id}"))
+            .into_iter()
+            .find(|m| m.id == media_id))
+    }
+
     async fn search_anime_batch(&self, queries: &[String]) -> AppResult<Vec<MediaInfo>> {
         self.calls.batch_search.fetch_add(1, Ordering::SeqCst);
         let mut seen = std::collections::HashSet::new();
@@ -129,6 +142,7 @@ impl AnimeClient for FakeAniListClient {
             media_id,
             progress,
             status: status.unwrap_or(MediaListStatus::Current),
+            score_raw: None,
             started_at: dates.as_ref().and_then(|d| d.started_at.clone()),
             completed_at: dates.and_then(|d| d.completed_at),
         })
@@ -166,6 +180,7 @@ fn make_media(id: i64, title: &str) -> MediaInfo {
         id,
         title: title.to_string(),
         english_title: None,
+        native_title: None,
         synonyms: None,
         cover_image: None,
         episodes: None,
@@ -176,6 +191,7 @@ fn make_media(id: i64, title: &str) -> MediaInfo {
         season: None,
         year: None,
         status: None,
+        next_airing_episode: None,
         site_url: format!("https://anilist.co/anime/{id}"),
     }
 }
@@ -373,6 +389,8 @@ async fn resolver_uses_cache_watching_list_search_priority_and_translation_fallb
                     media_id: 101,
                     progress: 5,
                     status: MediaListStatus::Current,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: m1_c.clone(),
@@ -381,6 +399,8 @@ async fn resolver_uses_cache_watching_list_search_priority_and_translation_fallb
                     media_id: 203,
                     progress: 2,
                     status: MediaListStatus::Current,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: m2_s2_c.clone(),
@@ -389,6 +409,8 @@ async fn resolver_uses_cache_watching_list_search_priority_and_translation_fallb
                     media_id: 303,
                     progress: 1,
                     status: MediaListStatus::Planning,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: m3_c.clone(),
@@ -497,6 +519,8 @@ async fn resolver_picks_food_wars_tv_over_ova_and_expands_s2_part2() {
                     media_id: 20923,
                     progress: 24,
                     status: MediaListStatus::Completed,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: fw_tv.clone(),
@@ -505,6 +529,8 @@ async fn resolver_picks_food_wars_tv_over_ova_and_expands_s2_part2() {
                     media_id: 21691,
                     progress: 2,
                     status: MediaListStatus::Completed,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: fw_ova.clone(),
@@ -620,6 +646,8 @@ async fn resolver_distinguishes_movie_vs_tv_duration_without_breaking_1h_premier
             media_id: 101291,
             progress: 13,
             status: MediaListStatus::Completed,
+            score_raw: None,
+            updated_at: None,
             started_at: None,
             completed_at: None,
             media: bunny_tv.clone(),
@@ -628,6 +656,8 @@ async fn resolver_distinguishes_movie_vs_tv_duration_without_breaking_1h_premier
             media_id: 104157,
             progress: 0,
             status: MediaListStatus::Repeating,
+            score_raw: None,
+            updated_at: None,
             started_at: None,
             completed_at: None,
             media: dreaming_movie.clone(),
@@ -636,6 +666,8 @@ async fn resolver_distinguishes_movie_vs_tv_duration_without_breaking_1h_premier
             media_id: 199340,
             progress: 0,
             status: MediaListStatus::Planning,
+            score_raw: None,
+            updated_at: None,
             started_at: None,
             completed_at: None,
             media: dear_movie.clone(),
@@ -644,6 +676,8 @@ async fn resolver_distinguishes_movie_vs_tv_duration_without_breaking_1h_premier
             media_id: 150672,
             progress: 0,
             status: MediaListStatus::Current,
+            score_raw: None,
+            updated_at: None,
             started_at: None,
             completed_at: None,
             media: oshi_tv,
@@ -652,6 +686,8 @@ async fn resolver_distinguishes_movie_vs_tv_duration_without_breaking_1h_premier
             media_id: 21355,
             progress: 0,
             status: MediaListStatus::Current,
+            score_raw: None,
+            updated_at: None,
             started_at: None,
             completed_at: None,
             media: rezero_tv,
@@ -660,6 +696,8 @@ async fn resolver_distinguishes_movie_vs_tv_duration_without_breaking_1h_premier
             media_id: 100049,
             progress: 1,
             status: MediaListStatus::Completed,
+            score_raw: None,
+            updated_at: None,
             started_at: None,
             completed_at: None,
             media: rezero_movie,
@@ -784,6 +822,8 @@ async fn resolver_3tier_priority_and_releasing_boost_for_remakes() {
                 media_id: 178868,
                 progress: 10,
                 status: MediaListStatus::Current,
+                score_raw: None,
+                updated_at: None,
                 started_at: None,
                 completed_at: None,
                 media: r26.clone(),
@@ -890,6 +930,8 @@ async fn sync_progress_handles_thresholds_guards_transitions_and_watch_dates() {
                     media_id: 500,
                     progress: 5,
                     status: MediaListStatus::Current,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: media.clone(),
@@ -913,6 +955,8 @@ async fn sync_progress_handles_thresholds_guards_transitions_and_watch_dates() {
                     media_id: 500,
                     progress: 12,
                     status: MediaListStatus::Completed,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: media.clone(),
@@ -952,6 +996,8 @@ async fn sync_progress_handles_thresholds_guards_transitions_and_watch_dates() {
                     media_id: 500,
                     progress: 0,
                     status: MediaListStatus::Planning,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: media.clone(),
@@ -994,6 +1040,8 @@ async fn sync_progress_handles_thresholds_guards_transitions_and_watch_dates() {
                     media_id: 500,
                     progress: 12,
                     status: MediaListStatus::Repeating,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: Some(old_start.clone()),
                     completed_at: Some(old_complete.clone()),
                     media: media.clone(),
@@ -1022,6 +1070,8 @@ async fn sync_progress_handles_thresholds_guards_transitions_and_watch_dates() {
                     media_id: 500,
                     progress: 11,
                     status: MediaListStatus::Repeating,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: Some(today.clone()),
                     completed_at: Some(old_complete),
                     media: media.clone(),
@@ -1065,6 +1115,7 @@ fn build_presence_and_formatters_work_with_unicode_safely() {
                 source: "vlc".to_string(),
                 raw_title: long_title.clone(),
                 episode_hint: None,
+                alt_titles: Vec::new(),
                 length: 1440.0,
                 time: 120.0,
                 state: PlaybackState::Playing,
@@ -1099,10 +1150,14 @@ fn build_presence_and_formatters_work_with_unicode_safely() {
         "https://anilist.co/anime/99"
     );
 
-    // Drift guard check
+    // Drift guard check (threshold tightened to 3s)
     let mut slight_drift = playing.clone();
-    slight_drift.start_timestamp = Some(playing.start_timestamp.unwrap() + 5);
+    slight_drift.start_timestamp = Some(playing.start_timestamp.unwrap() + 2);
     assert!(!has_activity_changed(Some(&playing), &slight_drift));
+
+    let mut small_skip = playing.clone();
+    small_skip.start_timestamp = Some(playing.start_timestamp.unwrap() + 5);
+    assert!(has_activity_changed(Some(&playing), &small_skip));
 
     let mut big_seek = playing.clone();
     big_seek.start_timestamp = Some(playing.start_timestamp.unwrap() + 20);
@@ -1114,6 +1169,7 @@ fn build_presence_and_formatters_work_with_unicode_safely() {
                 source: "crunchyroll".to_string(),
                 raw_title: "Frieren".to_string(),
                 episode_hint: None,
+                alt_titles: Vec::new(),
                 length: 1440.0,
                 time: 300.0,
                 state: PlaybackState::Paused,
@@ -1167,6 +1223,7 @@ async fn web_media_player_adapter_accepts_custom_sources_and_shuts_down_cleanly(
     assert_eq!(status.source, "animepahe");
     assert_eq!(status.raw_title, "Solo Leveling");
     assert_eq!(status.episode_hint.as_deref(), Some("12"));
+    assert!(status.alt_titles.is_empty());
 
     let health: Value = client
         .get(format!("http://127.0.0.1:{port}/api/health"))
@@ -1178,6 +1235,45 @@ async fn web_media_player_adapter_accepts_custom_sources_and_shuts_down_cleanly(
         .unwrap();
     assert_eq!(health["ok"], true);
     assert_eq!(health["activeSource"], "animepahe");
+
+    let bili_res = client
+        .post(format!("http://127.0.0.1:{port}/api/sync"))
+        .json(&json!({
+            "source": "bilibili",
+            "title": "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia",
+            "episode": "1",
+            "altTitles": [
+                "  ",
+                "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia",
+                "The World's Strongest Witch",
+                "the world's strongest witch",
+                "世界最強の魔女、始めました。",
+                "Alias 3",
+                "Alias 4",
+                "Alias 5",
+                "Alias 6 (dropped)"
+            ],
+            "length": 1420,
+            "time": 120,
+            "state": "playing"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bili_res.status().as_u16(), 200);
+
+    let bili_status = adapter.get_playback_status().await.unwrap().unwrap();
+    assert_eq!(bili_status.source, "bilibili");
+    assert_eq!(
+        bili_status.alt_titles,
+        vec![
+            "The World's Strongest Witch".to_string(),
+            "世界最強の魔女、始めました。".to_string(),
+            "Alias 3".to_string(),
+            "Alias 4".to_string(),
+            "Alias 5".to_string(),
+        ]
+    );
 
     adapter.stop().await;
 }
@@ -1196,6 +1292,8 @@ async fn disk_cache_negative_cache_and_singleflight_reduce_api_calls() {
                 media_id: 101,
                 progress: 1,
                 status: MediaListStatus::Current,
+                score_raw: None,
+                updated_at: None,
                 started_at: None,
                 completed_at: None,
                 media: media_c.clone(),
@@ -1310,14 +1408,14 @@ async fn anilist_client_batches_multiple_queries_into_single_http_post() {
                         "q0": {
                             "media": [{
                                 "id": 101,
-                                "title": { "romaji": "Food Wars!", "english": "Food Wars!" },
+                                "title": { "romaji": "Food Wars!", "english": "Food Wars!", "native": "食戟のソーマ" },
                                 "format": "TV"
                             }]
                         },
                         "q1": {
                             "media": [{
                                 "id": 101,
-                                "title": { "romaji": "Food Wars!", "english": "Food Wars!" },
+                                "title": { "romaji": "Food Wars!", "english": "Food Wars!", "native": "食戟のソーマ" },
                                 "format": "TV"
                             }, {
                                 "id": 202,
@@ -1352,9 +1450,12 @@ async fn anilist_client_batches_multiple_queries_into_single_http_post() {
     assert_eq!(post_count.load(Ordering::SeqCst), 1);
     let q = last_query.lock().unwrap().clone();
     assert!(q.contains("q0: Page") && q.contains("q1: Page"));
+    assert!(q.contains("native"));
     assert_eq!(results.len(), 2);
     assert_eq!(results[0].id, 101);
+    assert_eq!(results[0].native_title.as_deref(), Some("食戟のソーマ"));
     assert_eq!(results[1].id, 202);
+    assert_eq!(results[1].native_title, None);
 
     server_handle.abort();
 }
@@ -1419,6 +1520,47 @@ async fn config_store_preserves_legacy_json_compatibility_and_atomic_updates() {
         })
         .unwrap();
     assert_eq!(updated.sync.threshold_percent, 75);
+
+    // ConfigStore::new_at must stay isolated from .env / ambient environment variables
+    let fresh_path = tmp.path().join("fresh.json");
+    let fresh = ConfigStore::new_at(fresh_path.clone()).unwrap();
+    let fresh_settings = fresh.get_settings();
+    assert_eq!(
+        fresh_settings.anilist.client_id,
+        AniListEndpoints::DEFAULT_CLIENT_ID
+    );
+    assert!(fresh_settings.anilist.access_token.is_empty());
+    assert!(fresh_settings.anilist.username.is_empty());
+    assert!(fresh_settings.vlc.password.is_empty());
+    assert!(fresh_settings.discord.client_id.is_empty());
+
+    // Clearing access_token / username persists empty strings even when reloaded with use_env = true
+    fresh
+        .update_settings(AppSettingsPatch {
+            anilist: Some(AniListSettingsPatch {
+                access_token: Some("temp_token".to_string()),
+                username: Some("temp_user".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let cleared = fresh
+        .update_settings(AppSettingsPatch {
+            anilist: Some(AniListSettingsPatch {
+                access_token: Some(String::new()),
+                username: Some(String::new()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(cleared.anilist.access_token.is_empty());
+    assert!(cleared.anilist.username.is_empty());
+
+    let reloaded_with_env = ConfigStore::new_at_with_env(fresh_path, true).unwrap();
+    assert!(reloaded_with_env.get_settings().anilist.access_token.is_empty());
+    assert!(reloaded_with_env.get_settings().anilist.username.is_empty());
 }
 
 #[tokio::test]
@@ -1438,6 +1580,8 @@ async fn orchestrator_movie_auto_and_manual_sync_plus_granular_hot_reload() {
                 media_id: 104157,
                 progress: 0,
                 status: MediaListStatus::Planning,
+                score_raw: None,
+                updated_at: None,
                 started_at: None,
                 completed_at: None,
                 media: movie_c.clone(),
@@ -1462,6 +1606,7 @@ async fn orchestrator_movie_auto_and_manual_sync_plus_granular_hot_reload() {
                 source: "vlc".to_string(),
                 raw_title: "Seishun Buta Yarou wa Yumemiru Shoujo no Yume o Minai.mkv".to_string(),
                 episode_hint: None,
+                alt_titles: Vec::new(),
                 length: 5400.0,
                 time: *self.time_sec.lock().unwrap(),
                 state: PlaybackState::Playing,
@@ -1531,6 +1676,7 @@ async fn orchestrator_movie_auto_and_manual_sync_plus_granular_hot_reload() {
         build_presence: Arc::new(BuildPresenceUseCase::new()),
         settings_rx,
         get_health: Arc::new(|| ServiceHealth {
+            players: ExternalPlayersHealth::default(),
             vlc: VlcHealth {
                 status: ConnectionStatus::Online,
                 message: "OK".to_string(),
@@ -1569,6 +1715,8 @@ async fn orchestrator_movie_auto_and_manual_sync_plus_granular_hot_reload() {
         wake_notify: Arc::new(Notify::new()),
         on_snapshot_change: None,
         max_sync_history: 20,
+        mapping_store: None,
+        history_store: None,
     });
 
     orchestrator.start(60_000).await;
@@ -1813,6 +1961,1518 @@ async fn implicit_grant_auth_extracts_tokens_defaults_client_id_and_handles_loca
         .unwrap();
     assert_eq!(manual_profile.username, "tester");
     assert_eq!(store.get_settings().anilist.access_token, "manual_tok_321");
+
+    adapter.stop().await;
+}
+
+#[tokio::test]
+async fn resolver_resolves_localized_bilibili_title_and_rejects_false_fuzzy_matches() {
+    let mut strongest_witch = make_media(211778, "Sekai Saikyou no Majo, Hajimemashita");
+    strongest_witch.english_title = Some("The World's Strongest Witch".to_string());
+    strongest_witch.native_title = Some("世界最強の魔女、始めました".to_string());
+    strongest_witch.format = Some(MediaFormat::Tv);
+    strongest_witch.status = Some(AnimeReleaseStatus::Releasing);
+    strongest_witch.episodes = Some(11);
+    strongest_witch.year = Some(2026);
+
+    let mut rezero = make_media(21355, "Re:Zero kara Hajimeru Isekai Seikatsu");
+    rezero.english_title = Some("Re:ZERO -Starting Life in Another World-".to_string());
+    rezero.format = Some(MediaFormat::Tv);
+    rezero.episodes = Some(25);
+
+    let mut apothecary = make_media(161645, "Kusuriya no Hitorigoto");
+    apothecary.english_title = Some("The Apothecary Diaries".to_string());
+    apothecary.format = Some(MediaFormat::Tv);
+    apothecary.episodes = Some(24);
+
+    let mut world_trigger = make_media(20729, "World Trigger");
+    world_trigger.english_title = Some("World Trigger".to_string());
+    world_trigger.format = Some(MediaFormat::Tv);
+    world_trigger.episodes = Some(73);
+
+    let mut mu_shen_ji = make_media(185721, "Mu Shen Ji");
+    mu_shen_ji.native_title = Some("牧神记".to_string());
+    mu_shen_ji.format = Some(MediaFormat::Ona);
+
+    let mut mu_shen_ji_5 = make_media(220171, "Mu Shen Ji 5");
+    mu_shen_ji_5.native_title = Some("牧神记5".to_string());
+    mu_shen_ji_5.format = Some(MediaFormat::Ona);
+    mu_shen_ji_5.status = Some(AnimeReleaseStatus::Releasing);
+
+    let mut magic_repo = make_media(202250, "Kashita Maryoku wa [Revo Barai] de Kyousei Choushuu");
+    magic_repo.english_title = Some("Magic Repo Man".to_string());
+    magic_repo.native_title = Some("貸した魔力は【リボ払い】で強制徴収".to_string());
+    magic_repo.format = Some(MediaFormat::Tv);
+    magic_repo.episodes = Some(12);
+
+    let mut sasaki_s1 = make_media(152682, "Sasaki to Pii-chan");
+    sasaki_s1.english_title = Some("Sasaki and Peeps".to_string());
+    sasaki_s1.native_title = Some("佐々木とピーちゃん".to_string());
+    sasaki_s1.format = Some(MediaFormat::Tv);
+    sasaki_s1.episodes = Some(12);
+
+    let mut sasaki_s2 = make_media(176314, "Sasaki to Pii-chan Season 2");
+    sasaki_s2.english_title = Some("Sasaki and Peeps Season 2".to_string());
+    sasaki_s2.native_title = Some("佐々木とピーちゃん シーズン２".to_string());
+    sasaki_s2.format = Some(MediaFormat::Tv);
+    sasaki_s2.episodes = Some(12);
+
+    let mut tensura_s1 = make_media(101280, "Tensei Shitara Slime Datta Ken");
+    tensura_s1.english_title = Some("That Time I Got Reincarnated as a Slime".to_string());
+    tensura_s1.native_title = Some("転生したらスライムだった件".to_string());
+    tensura_s1.format = Some(MediaFormat::Tv);
+    tensura_s1.episodes = Some(24);
+
+    let mut tensura_s4 = make_media(200004, "Tensei Shitara Slime Datta Ken 4th Season");
+    tensura_s4.english_title =
+        Some("That Time I Got Reincarnated as a Slime Season 4".to_string());
+    tensura_s4.native_title = Some("転生したらスライムだった件 第4期".to_string());
+    tensura_s4.format = Some(MediaFormat::Tv);
+    tensura_s4.episodes = Some(12);
+
+    let sw_c = strongest_witch.clone();
+    let ms1_c = mu_shen_ji.clone();
+    let ms5_c = mu_shen_ji_5.clone();
+    let mr_c = magic_repo.clone();
+    let ss1_c = sasaki_s1.clone();
+    let ss2_c = sasaki_s2.clone();
+    let ts1_c = tensura_s1.clone();
+    let ts4_c = tensura_s4.clone();
+
+    let list_rezero = rezero.clone();
+    let list_apothecary = apothecary.clone();
+    let list_wt = world_trigger.clone();
+
+    let client = Arc::new(FakeAniListClient::new(
+        move || {
+            vec![
+                UserMediaListEntry {
+                    media_id: 21355,
+                    progress: 5,
+                    status: MediaListStatus::Current,
+                    score_raw: None,
+                    updated_at: None,
+                    started_at: None,
+                    completed_at: None,
+                    media: list_rezero.clone(),
+                },
+                UserMediaListEntry {
+                    media_id: 161645,
+                    progress: 12,
+                    status: MediaListStatus::Current,
+                    score_raw: None,
+                    updated_at: None,
+                    started_at: None,
+                    completed_at: None,
+                    media: list_apothecary.clone(),
+                },
+                UserMediaListEntry {
+                    media_id: 20729,
+                    progress: 10,
+                    status: MediaListStatus::Current,
+                    score_raw: None,
+                    updated_at: None,
+                    started_at: None,
+                    completed_at: None,
+                    media: list_wt.clone(),
+                },
+            ]
+        },
+        move |query| match query {
+            "世界最強の魔女、始めました。" | "The World's Strongest Witch" => {
+                vec![sw_c.clone()]
+            }
+            "牧神记" => vec![ms5_c.clone(), ms1_c.clone()],
+            "貸した魔力は【リボ払い】で強制徴収" => vec![mr_c.clone()],
+            "佐々木とピーちゃん" => vec![ss1_c.clone(), ss2_c.clone()],
+            "Sasaki and Peeps Season 2" => vec![ss2_c.clone()],
+            "Bereinkarnasi Malah Menjadi Slime" => vec![ts1_c.clone()],
+            "That Time I Got Reincarnated as a Slime Season 4" => vec![ts4_c.clone()],
+            _ => vec![],
+        },
+    ));
+    let calls = Arc::clone(&client.calls);
+    let translator = Arc::new(FakeTranslator::new(Arc::clone(&calls), |text| {
+        if text == "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia" {
+            "I Started Life As The Most Powerful Wizard in the World".to_string()
+        } else {
+            text.to_string()
+        }
+    }));
+
+    let resolver = MediaResolverService::new(client, translator);
+    let user = UserIdentifier::Username("tester".to_string());
+
+    // 1. Without alt_titles: Indonesian title + Google Translate must NOT false-match Re:ZERO / World Trigger
+    let no_alt = resolver
+        .resolve_with_alternatives(
+            "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia",
+            &[],
+            Some(&user),
+            Some(1),
+            Some(1420.0),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(no_alt.is_none());
+
+    // 2. With native alt_title from Bilibili DOM: resolves to 211778
+    let with_native = resolver
+        .resolve_with_alternatives(
+            "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia",
+            &["世界最強の魔女、始めました。".to_string()],
+            Some(&user),
+            Some(1),
+            Some(1420.0),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(with_native.media.id, 211778);
+
+    // 3. With English + native alt_titles: resolves in 1 batch search call
+    let batch_before = calls.batch_search.load(Ordering::SeqCst);
+    let with_en_and_native = resolver
+        .resolve_with_alternatives(
+            "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia",
+            &[
+                "The World's Strongest Witch".to_string(),
+                "世界最強の魔女、始めました。".to_string(),
+            ],
+            Some(&user),
+            Some(1),
+            Some(1420.0),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(with_en_and_native.media.id, 211778);
+    assert_eq!(calls.batch_search.load(Ordering::SeqCst), batch_before + 1);
+
+    // 4. Native exact match disambiguates "牧神记" over releasing "牧神记5"
+    let donghua = resolver
+        .resolve_with_alternatives(
+            "Kisah Penggembala Dewa",
+            &[
+                "Tales of Herding Gods".to_string(),
+                "牧神记".to_string(),
+            ],
+            None,
+            Some(1),
+            Some(1200.0),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(donghua.media.id, 185721);
+
+    // 5. CJK brackets in alt_titles are preserved for native matching
+    let cjk_brackets = resolver
+        .resolve_with_alternatives(
+            "Daya Sihir yang Dipinjam Akan Ditagih Paksa dengan Sistem Cicilan",
+            &["貸した魔力は【リボ払い】で強制徴収".to_string()],
+            None,
+            Some(1),
+            Some(1420.0),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cjk_brackets.media.id, 202250);
+
+    // 6. Mixed Japanese/English season fallback ("佐々木とピーちゃん Season 2" -> "佐々木とピーちゃん")
+    let sasaki_jp = resolver
+        .resolve_with_alternatives(
+            "Sasaki dan Pipi Season 2",
+            &["佐々木とピーちゃん Season 2".to_string()],
+            None,
+            Some(1),
+            Some(1420.0),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sasaki_jp.media.id, 176314);
+
+    // 7. Glued "Season2" normalization
+    let sasaki_glued = resolver
+        .resolve_with_alternatives("Sasaki and Peeps Season2", &[], None, Some(1), None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(sasaki_glued.media.id, 176314);
+
+    // 8. Hidden-season localized title inherits Season 4 consensus from alt_titles
+    let tensura = resolver
+        .resolve_with_alternatives(
+            "Bereinkarnasi Malah Menjadi Slime",
+            &[
+                "That Time I Got Reincarnated as a Slime Season 4".to_string(),
+                "転生したらスライムだった件 第四期".to_string(),
+            ],
+            None,
+            Some(1),
+            Some(1420.0),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tensura.media.id, 200004);
+
+    // 9. When 211778 is in Tier 1 user list, 0 search calls are made
+    let sw_tier1 = strongest_witch.clone();
+    let tier1_client = Arc::new(FakeAniListClient::new(
+        move || {
+            vec![UserMediaListEntry {
+                media_id: 211778,
+                progress: 0,
+                status: MediaListStatus::Current,
+                score_raw: None,
+                updated_at: None,
+                started_at: None,
+                completed_at: None,
+                media: sw_tier1.clone(),
+            }]
+        },
+        |_| vec![],
+    ));
+    let tier1_calls = Arc::clone(&tier1_client.calls);
+    let tier1_resolver = MediaResolverService::new(tier1_client, FakeTranslator::identity());
+    let from_tier1 = tier1_resolver
+        .resolve_with_alternatives(
+            "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia",
+            &[
+                "The World's Strongest Witch".to_string(),
+                "世界最強の魔女、始めました。".to_string(),
+            ],
+            Some(&user),
+            Some(1),
+            Some(1420.0),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(from_tier1.media.id, 211778);
+    assert_eq!(tier1_calls.search.load(Ordering::SeqCst), 0);
+    assert_eq!(tier1_calls.batch_search.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn orchestrator_reresolves_when_alt_titles_arrive_on_same_episode() {
+    let mut witch = make_media(211778, "Sekai Saikyou no Majo, Hajimemashita");
+    witch.english_title = Some("The World's Strongest Witch".to_string());
+    witch.native_title = Some("世界最強の魔女、始めました".to_string());
+    witch.format = Some(MediaFormat::Tv);
+    witch.episodes = Some(11);
+
+    let witch_c = witch.clone();
+    let client = Arc::new(FakeAniListClient::new(Vec::new, move |query| {
+        if query == "The World's Strongest Witch" || query == "世界最強の魔女、始めました。" {
+            vec![witch_c.clone()]
+        } else {
+            vec![]
+        }
+    }));
+    let resolver = Arc::new(MediaResolverService::new(
+        client.clone(),
+        FakeTranslator::identity(),
+    ));
+    let sync_progress = Arc::new(SyncProgressUseCase::new(client, Arc::clone(&resolver)));
+
+    struct DynamicPlayer {
+        alt_titles: Arc<Mutex<Vec<String>>>,
+    }
+    #[async_trait]
+    impl MediaPlayerAdapter for DynamicPlayer {
+        async fn get_playback_status(&self) -> AppResult<Option<PlaybackStatus>> {
+            Ok(Some(PlaybackStatus {
+                source: "bilibili".to_string(),
+                raw_title: "Aku Memulai Hidup Sebagai Penyihir Terkuat di Dunia".to_string(),
+                episode_hint: Some("1".to_string()),
+                alt_titles: self.alt_titles.lock().unwrap().clone(),
+                length: 1420.0,
+                time: 300.0,
+                state: PlaybackState::Playing,
+            }))
+        }
+        fn get_health_status(&self) -> anilist_vlc_core::domain::models::HealthSnapshot {
+            anilist_vlc_core::domain::models::HealthSnapshot {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+            }
+        }
+    }
+
+    struct NoopPresence;
+    #[async_trait]
+    impl PresenceService for NoopPresence {
+        async fn connect(&self) -> AppResult<()> {
+            Ok(())
+        }
+        async fn disconnect(&self) -> AppResult<()> {
+            Ok(())
+        }
+        async fn set_activity(&self, _activity: DiscordActivity) -> AppResult<()> {
+            Ok(())
+        }
+        async fn clear_activity(&self) -> AppResult<()> {
+            Ok(())
+        }
+        fn get_health_status(&self) -> DiscordHealth {
+            DiscordHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                username: None,
+                enabled: true,
+            }
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let store = ConfigStore::new_at(tmp.path().join("orch_alt.json")).unwrap();
+    let settings = store
+        .update_settings(AppSettingsPatch {
+            sync: Some(SyncPreferencesPatch {
+                poll_interval_ms: Some(60_000),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let (_tx, settings_rx) = watch::channel(settings);
+    let alt_titles = Arc::new(Mutex::new(Vec::new()));
+
+    let orchestrator = SyncOrchestrator::new(OrchestratorDeps {
+        media_player: Arc::new(DynamicPlayer {
+            alt_titles: Arc::clone(&alt_titles),
+        }),
+        presence_service: Arc::new(NoopPresence),
+        title_parser: Arc::new(AnimeTitleParser::new()),
+        media_resolver: resolver,
+        sync_progress,
+        build_presence: Arc::new(BuildPresenceUseCase::new()),
+        settings_rx,
+        get_health: Arc::new(|| ServiceHealth {
+            players: ExternalPlayersHealth::default(),
+            vlc: VlcHealth {
+                status: ConnectionStatus::Offline,
+                message: "Off".to_string(),
+                host: "127.0.0.1".to_string(),
+                port: 8080,
+            },
+            web: WebHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                port: 47392,
+                active_source: Some("bilibili".to_string()),
+            },
+            discord: DiscordHealth {
+                status: ConnectionStatus::Offline,
+                message: "Off".to_string(),
+                username: None,
+                enabled: false,
+            },
+            anilist: AniListHealth {
+                status: ConnectionStatus::Unconfigured,
+                authenticated: false,
+                profile: None,
+            },
+        }),
+        get_rate_limit: Arc::new(|| RateLimitInfo {
+            remaining: 90,
+            limit: 90,
+            reset_at: 0,
+            is_warning: false,
+            is_critical: false,
+        }),
+        wake_notify: Arc::new(Notify::new()),
+        on_snapshot_change: None,
+        max_sync_history: 20,
+        mapping_store: None,
+        history_store: None,
+    });
+
+    orchestrator.tick().await;
+    let snap1 = orchestrator.get_snapshot();
+    assert!(snap1.now_playing.as_ref().unwrap().media.is_none());
+
+    *alt_titles.lock().unwrap() = vec![
+        "The World's Strongest Witch".to_string(),
+        "世界最強の魔女、始めました。".to_string(),
+    ];
+    orchestrator.tick().await;
+    let snap2 = orchestrator.get_snapshot();
+    assert_eq!(
+        snap2.now_playing.as_ref().unwrap().media.as_ref().unwrap().id,
+        211778
+    );
+}
+
+#[test]
+fn title_mapping_and_history_stores_persist_and_clamp_offsets() {
+    let tmp = TempDir::new().unwrap();
+    let map_path = tmp.path().join("mappings.json");
+    let store = TitleMappingStore::new_at(map_path.clone());
+    let saved = store
+        .upsert(
+            "My Anime Cour 2",
+            999,
+            "My Anime Part 2",
+            Some("https://example.com/c.jpg".to_string()),
+            -9999,
+        )
+        .unwrap();
+    assert_eq!(saved.episode_offset, -2000);
+    assert_eq!(
+        TitleMappingStore::new_at(map_path)
+            .find_for_title("my anime cour 2")
+            .unwrap()
+            .media_id,
+        999
+    );
+
+    let remaining = store.delete(&saved.key).unwrap();
+    assert!(remaining.is_empty());
+
+    assert_eq!(apply_episode_offset(Some(13), -12), Some(1));
+    assert_eq!(apply_episode_offset(Some(5), -10), None);
+    assert_eq!(apply_episode_offset(None, 3), None);
+
+    let hist_path = tmp.path().join("history.json");
+    let hist = HistoryStore::new_at(hist_path.clone(), 2);
+    hist.save(&[
+        anilist_vlc_core::domain::models::SyncHistoryItem {
+            id: "1".to_string(),
+            media_id: 10,
+            title: "First".to_string(),
+            episode: 1,
+            status: MediaListStatus::Current,
+            source: "vlc".to_string(),
+            synced_at: 100,
+            cover_image: None,
+            previous_progress: Some(0),
+            previous_status: Some(MediaListStatus::Planning),
+            undone: false,
+        },
+        anilist_vlc_core::domain::models::SyncHistoryItem {
+            id: "2".to_string(),
+            media_id: 11,
+            title: "Second".to_string(),
+            episode: 2,
+            status: MediaListStatus::Current,
+            source: "vlc".to_string(),
+            synced_at: 200,
+            cover_image: None,
+            previous_progress: None,
+            previous_status: None,
+            undone: true,
+        },
+        anilist_vlc_core::domain::models::SyncHistoryItem {
+            id: "3".to_string(),
+            media_id: 12,
+            title: "Third".to_string(),
+            episode: 3,
+            status: MediaListStatus::Current,
+            source: "vlc".to_string(),
+            synced_at: 300,
+            cover_image: None,
+            previous_progress: None,
+            previous_status: None,
+            undone: false,
+        },
+    ])
+    .unwrap();
+    let loaded = HistoryStore::new_at(hist_path, 5).load();
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[0].id, "1");
+    assert_eq!(loaded[1].previous_progress, None);
+    assert!(loaded[1].undone);
+}
+
+#[tokio::test]
+async fn orchestrator_applies_custom_mapping_episode_offset_override_undo_and_pause() {
+    let mut cour2 = make_media(555, "Example Show Part 2");
+    cour2.format = Some(MediaFormat::Tv);
+    cour2.episodes = Some(12);
+
+    let cour2_c = cour2.clone();
+    let client = Arc::new(FakeAniListClient::new(
+        move || {
+            vec![UserMediaListEntry {
+                media_id: 555,
+                progress: 0,
+                status: MediaListStatus::Planning,
+                score_raw: None,
+                updated_at: None,
+                started_at: None,
+                completed_at: None,
+                media: cour2_c.clone(),
+            }]
+        },
+        |_| vec![],
+    ));
+    let calls = Arc::clone(&client.calls);
+    let resolver = Arc::new(MediaResolverService::new(
+        client.clone(),
+        FakeTranslator::identity(),
+    ));
+    let sync_progress = Arc::new(SyncProgressUseCase::new(client, Arc::clone(&resolver)));
+
+    struct StaticEpisodePlayer;
+    #[async_trait]
+    impl MediaPlayerAdapter for StaticEpisodePlayer {
+        async fn get_playback_status(&self) -> AppResult<Option<PlaybackStatus>> {
+            Ok(Some(PlaybackStatus {
+                source: "vlc".to_string(),
+                raw_title: "Example Show - 13.mkv".to_string(),
+                episode_hint: None,
+                alt_titles: vec![],
+                length: 1400.0,
+                time: 1250.0,
+                state: PlaybackState::Playing,
+            }))
+        }
+        fn get_health_status(&self) -> anilist_vlc_core::domain::models::HealthSnapshot {
+            anilist_vlc_core::domain::models::HealthSnapshot {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+            }
+        }
+    }
+
+    struct NoopPresence;
+    #[async_trait]
+    impl PresenceService for NoopPresence {
+        async fn connect(&self) -> AppResult<()> {
+            Ok(())
+        }
+        async fn disconnect(&self) -> AppResult<()> {
+            Ok(())
+        }
+        async fn set_activity(&self, _activity: DiscordActivity) -> AppResult<()> {
+            Ok(())
+        }
+        async fn clear_activity(&self) -> AppResult<()> {
+            Ok(())
+        }
+        fn get_health_status(&self) -> DiscordHealth {
+            DiscordHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                username: None,
+                enabled: false,
+            }
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let cfg_store = ConfigStore::new_at(tmp.path().join("cfg.json")).unwrap();
+    let settings = cfg_store
+        .update_settings(AppSettingsPatch {
+            anilist: Some(AniListSettingsPatch {
+                access_token: Some("tok".to_string()),
+                user_id: Some(Some(1)),
+                username: Some("tester".to_string()),
+                ..Default::default()
+            }),
+            sync: Some(SyncPreferencesPatch {
+                poll_interval_ms: Some(60_000),
+                auto_sync_paused: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let (settings_tx, settings_rx) = watch::channel(settings.clone());
+    let mapping_store = Arc::new(TitleMappingStore::new_at(tmp.path().join("mappings.json")));
+    let history_store = Arc::new(HistoryStore::new_at(tmp.path().join("history.json"), 20));
+
+    let orchestrator = SyncOrchestrator::new(OrchestratorDeps {
+        media_player: Arc::new(StaticEpisodePlayer),
+        presence_service: Arc::new(NoopPresence),
+        title_parser: Arc::new(AnimeTitleParser::new()),
+        media_resolver: resolver,
+        sync_progress,
+        build_presence: Arc::new(BuildPresenceUseCase::new()),
+        settings_rx,
+        get_health: Arc::new(|| ServiceHealth {
+            players: ExternalPlayersHealth::default(),
+            vlc: VlcHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                host: "127.0.0.1".to_string(),
+                port: 8080,
+            },
+            web: WebHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                port: 47392,
+                active_source: None,
+            },
+            discord: DiscordHealth {
+                status: ConnectionStatus::Offline,
+                message: "Off".to_string(),
+                username: None,
+                enabled: false,
+            },
+            anilist: AniListHealth {
+                status: ConnectionStatus::Online,
+                authenticated: true,
+                profile: Some(AuthProfile {
+                    user_id: 1,
+                    username: "tester".to_string(),
+                    avatar_url: None,
+                }),
+            },
+        }),
+        get_rate_limit: Arc::new(|| RateLimitInfo {
+            remaining: 90,
+            limit: 90,
+            reset_at: 0,
+            is_warning: false,
+            is_critical: false,
+        }),
+        wake_notify: Arc::new(Notify::new()),
+        on_snapshot_change: None,
+        max_sync_history: 20,
+        mapping_store: Some(Arc::clone(&mapping_store)),
+        history_store: Some(Arc::clone(&history_store)),
+    });
+
+    // While paused, auto-sync must NOT fire even past threshold
+    orchestrator.tick().await;
+    assert_eq!(calls.saved.lock().unwrap().len(), 0);
+    assert!(orchestrator.get_snapshot().auto_sync_paused);
+
+    // Override with Episode Offset -12 and remember mapping
+    let overridden = orchestrator
+        .override_current_media(555, -12, true)
+        .await
+        .unwrap();
+    let np = overridden.now_playing.unwrap();
+    assert_eq!(np.media.unwrap().id, 555);
+    assert_eq!(np.episode, Some(1));
+    assert_eq!(np.episode_offset, -12);
+    assert!(np.is_custom_mapped);
+    assert_eq!(mapping_store.list().len(), 1);
+
+    // Resume auto-sync -> auto-syncs adjusted Ep 1 and persists history
+    let mut resumed = settings;
+    resumed.sync.auto_sync_paused = false;
+    settings_tx.send(resumed).unwrap();
+    orchestrator.tick().await;
+    let snap = orchestrator.get_snapshot();
+    assert_eq!(calls.saved.lock().unwrap().len(), 1);
+    assert_eq!(calls.saved.lock().unwrap()[0].1, 1);
+    assert_eq!(snap.sync_history.len(), 1);
+    assert_eq!(snap.sync_history[0].previous_progress, Some(0));
+    assert_eq!(
+        snap.sync_history[0].previous_status,
+        Some(MediaListStatus::Planning)
+    );
+    assert_eq!(history_store.load().len(), 1);
+
+    // Undo restores progress=0, status=PLANNING, marks undone, and does NOT re-sync next tick
+    let hist_id = snap.sync_history[0].id.clone();
+    let undone_res = orchestrator.undo_sync(&hist_id).await.unwrap();
+    assert_eq!(undone_res.episode, 0);
+    assert_eq!(undone_res.status, MediaListStatus::Planning);
+    assert!(orchestrator.get_snapshot().sync_history[0].undone);
+    assert!(history_store.load()[0].undone);
+
+    let saves_after_undo = calls.saved.lock().unwrap().len();
+    orchestrator.tick().await;
+    assert_eq!(calls.saved.lock().unwrap().len(), saves_after_undo);
+}
+
+#[tokio::test]
+async fn library_query_parses_next_airing_score_format_and_updates_entry() {
+    use anilist_vlc_core::domain::models::ScoreFormat;
+
+    // Legacy config without notifyOnSync/startMinimized uses defaults (true, false)
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("legacy_sync.json");
+    std::fs::write(&cfg_path, r#"{ "sync": { "thresholdPercent": 75 } }"#).unwrap();
+    let cfg = ConfigStore::new_at(cfg_path).unwrap().get_settings();
+    assert_eq!(cfg.sync.threshold_percent, 75);
+    assert!(cfg.sync.notify_on_sync);
+    assert!(!cfg.sync.start_minimized);
+
+    let captured_vars = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let vars_clone = Arc::clone(&captured_vars);
+
+    let app = Router::new().route(
+        "/graphql",
+        post(move |Json(body): Json<Value>| {
+            let vars_clone = Arc::clone(&vars_clone);
+            async move {
+                let query = body["query"].as_str().unwrap_or("");
+                vars_clone.lock().unwrap().push(body["variables"].clone());
+                if query.contains("MediaListCollection") {
+                    Json(json!({
+                        "data": {
+                            "MediaListCollection": {
+                                "user": {
+                                    "mediaListOptions": { "scoreFormat": "POINT_10_DECIMAL" }
+                                },
+                                "lists": [{
+                                    "entries": [{
+                                        "mediaId": 98765,
+                                        "progress": 4,
+                                        "status": "CURRENT",
+                                        "scoreRaw": 85.0,
+                                        "updatedAt": 1700000100,
+                                        "startedAt": { "year": 2026, "month": 1, "day": 1 },
+                                        "completedAt": null,
+                                        "media": {
+                                            "id": 98765,
+                                            "title": { "romaji": "Test Library Show", "english": null, "native": null },
+                                            "synonyms": [],
+                                            "coverImage": { "large": "https://example.com/cover.jpg" },
+                                            "episodes": 12,
+                                            "duration": 24,
+                                            "format": "TV",
+                                            "genres": ["Drama"],
+                                            "averageScore": 84,
+                                            "status": "RELEASING",
+                                            "season": "FALL",
+                                            "startDate": { "year": 2026 },
+                                            "nextAiringEpisode": {
+                                                "airingAt": 1800000000,
+                                                "episode": 5,
+                                                "timeUntilAiring": 86400
+                                            }
+                                        }
+                                    }]
+                                }]
+                            }
+                        }
+                    }))
+                } else {
+                    Json(json!({
+                        "data": {
+                            "SaveMediaListEntry": {
+                                "mediaId": 98765,
+                                "progress": 5,
+                                "status": "CURRENT",
+                                "scoreRaw": 90.0,
+                                "startedAt": { "year": 2026, "month": 1, "day": 1 },
+                                "completedAt": null
+                            }
+                        }
+                    }))
+                }
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = AniListClient::with_endpoint(
+        build_http_client().unwrap(),
+        format!("http://{addr}/graphql"),
+        "tok".to_string(),
+        Arc::new(RateLimitManager::new()),
+    );
+    let entries = client
+        .get_user_anime_list(&UserIdentifier::Id(1))
+        .await
+        .unwrap();
+    assert_eq!(client.score_format(), ScoreFormat::Point10Decimal);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].score_raw, Some(85));
+    assert_eq!(entries[0].updated_at, Some(1700000100));
+    assert_eq!(
+        entries[0].media.next_airing_episode.as_ref().unwrap().episode,
+        5
+    );
+
+    let updated = client
+        .update_list_entry(98765, Some(5), None, Some(90), None)
+        .await
+        .unwrap();
+    assert_eq!(updated.progress, 5);
+    assert_eq!(updated.score_raw, Some(90));
+    assert_eq!(captured_vars.lock().unwrap()[1]["scoreRaw"], json!(90));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn juubei_chan_override_syncs_episode_key_caches_search_and_handles_null_romaji() {
+    // 1. Parser handles hyphenated title with colon and dash episode separator
+    let parser = AnimeTitleParser::new();
+    let parsed = parser.parse_title("Juubei-chan: Lovely Gantai no Himitsu - 01.mkv", None);
+    assert_eq!(parsed.title, "Juubei-chan: Lovely Gantai no Himitsu");
+    assert_eq!(parsed.episode, Some(1));
+
+    // 2. Search cache deduplicates repeated identical queries (case-insensitive)
+    let mut juubei = make_media(635, "Juubei-chan: Lovely Gantai no Himitsu");
+    juubei.english_title = Some("Jubei-chan: The Ninja Girl".to_string());
+    juubei.format = Some(MediaFormat::Tv);
+    juubei.episodes = Some(13);
+    let juubei_for_search = juubei.clone();
+    let client = Arc::new(FakeAniListClient::new(Vec::new, move |query| {
+        if query.contains("Juubei") || query == "id:635" {
+            vec![juubei_for_search.clone()]
+        } else {
+            vec![]
+        }
+    }));
+    let calls = Arc::clone(&client.calls);
+    let resolver = Arc::new(MediaResolverService::new(
+        client.clone(),
+        FakeTranslator::identity(),
+    ));
+
+    let first_search = resolver
+        .search_media("Juubei-chan: Lovely Gantai no Himitsu")
+        .await
+        .unwrap();
+    let second_search = resolver
+        .search_media("  juubei-chan: lovely gantai no himitsu  ")
+        .await
+        .unwrap();
+    assert_eq!(first_search.len(), 1);
+    assert_eq!(second_search, first_search);
+    assert_eq!(calls.search.load(Ordering::SeqCst), 1);
+
+    // 3. override_current_media syncs current_episode_key so next tick does not re-resolve or flicker status
+    struct JuubeiPlayer;
+    #[async_trait]
+    impl MediaPlayerAdapter for JuubeiPlayer {
+        async fn get_playback_status(&self) -> AppResult<Option<PlaybackStatus>> {
+            Ok(Some(PlaybackStatus {
+                source: "vlc".to_string(),
+                raw_title: "Juubei-chan: Lovely Gantai no Himitsu - 01.mkv".to_string(),
+                episode_hint: None,
+                alt_titles: vec![],
+                length: 1440.0,
+                time: 120.0,
+                state: PlaybackState::Playing,
+            }))
+        }
+        fn get_health_status(&self) -> anilist_vlc_core::domain::models::HealthSnapshot {
+            anilist_vlc_core::domain::models::HealthSnapshot {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+            }
+        }
+    }
+
+    struct NoopPresence;
+    #[async_trait]
+    impl PresenceService for NoopPresence {
+        async fn connect(&self) -> AppResult<()> {
+            Ok(())
+        }
+        async fn disconnect(&self) -> AppResult<()> {
+            Ok(())
+        }
+        async fn set_activity(&self, _activity: DiscordActivity) -> AppResult<()> {
+            Ok(())
+        }
+        async fn clear_activity(&self) -> AppResult<()> {
+            Ok(())
+        }
+        fn get_health_status(&self) -> DiscordHealth {
+            DiscordHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                username: None,
+                enabled: false,
+            }
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let cfg_store = ConfigStore::new_at(tmp.path().join("cfg.json")).unwrap();
+    let settings = cfg_store
+        .update_settings(AppSettingsPatch {
+            anilist: Some(AniListSettingsPatch {
+                access_token: Some("tok".to_string()),
+                user_id: Some(Some(1)),
+                username: Some("tester".to_string()),
+                ..Default::default()
+            }),
+            sync: Some(SyncPreferencesPatch {
+                poll_interval_ms: Some(60_000),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let (_settings_tx, settings_rx) = watch::channel(settings);
+    let mapping_store = Arc::new(TitleMappingStore::new_at(tmp.path().join("mappings.json")));
+    let sync_progress = Arc::new(SyncProgressUseCase::new(client, Arc::clone(&resolver)));
+
+    let orchestrator = SyncOrchestrator::new(OrchestratorDeps {
+        media_player: Arc::new(JuubeiPlayer),
+        presence_service: Arc::new(NoopPresence),
+        title_parser: Arc::new(AnimeTitleParser::new()),
+        media_resolver: Arc::clone(&resolver),
+        sync_progress,
+        build_presence: Arc::new(BuildPresenceUseCase::new()),
+        settings_rx,
+        get_health: Arc::new(|| ServiceHealth {
+            players: ExternalPlayersHealth::default(),
+            vlc: VlcHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                host: "127.0.0.1".to_string(),
+                port: 8080,
+            },
+            web: WebHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                port: 47392,
+                active_source: None,
+            },
+            discord: DiscordHealth {
+                status: ConnectionStatus::Offline,
+                message: "Off".to_string(),
+                username: None,
+                enabled: false,
+            },
+            anilist: AniListHealth {
+                status: ConnectionStatus::Online,
+                authenticated: true,
+                profile: Some(AuthProfile {
+                    user_id: 1,
+                    username: "tester".to_string(),
+                    avatar_url: None,
+                }),
+            },
+        }),
+        get_rate_limit: Arc::new(|| RateLimitInfo {
+            remaining: 90,
+            limit: 90,
+            reset_at: 0,
+            is_warning: false,
+            is_critical: false,
+        }),
+        wake_notify: Arc::new(Notify::new()),
+        on_snapshot_change: None,
+        max_sync_history: 20,
+        mapping_store: Some(Arc::clone(&mapping_store)),
+        history_store: None,
+    });
+
+    orchestrator.tick().await;
+    let overridden = orchestrator
+        .override_current_media(635, 0, true)
+        .await
+        .unwrap();
+    let overridden_np = overridden.now_playing.unwrap();
+    assert_eq!(overridden_np.media.as_ref().map(|m| m.id), Some(635));
+    assert_eq!(
+        overridden_np.sync_message.as_deref(),
+        Some("Match updated — ready to sync")
+    );
+    assert!(overridden_np.is_custom_mapped);
+
+    // Clear caches so any redundant re-resolution on next tick would hit FakeAniListClient
+    resolver.clear_caches();
+    let list_before = calls.list.load(Ordering::SeqCst);
+    let by_id_before = calls.by_id.load(Ordering::SeqCst);
+    let search_before = calls.search.load(Ordering::SeqCst);
+
+    orchestrator.tick().await;
+    let after_tick_np = orchestrator.get_snapshot().now_playing.unwrap();
+    assert_eq!(calls.list.load(Ordering::SeqCst), list_before);
+    assert_eq!(calls.by_id.load(Ordering::SeqCst), by_id_before);
+    assert_eq!(calls.search.load(Ordering::SeqCst), search_before);
+    assert_eq!(after_tick_np.sync_status, SyncStatus::Pending);
+    assert_eq!(
+        after_tick_np.sync_message.as_deref(),
+        Some("Match updated — ready to sync")
+    );
+
+    // 4. AniListClient handles null title.romaji gracefully by falling back to title.english
+    let app = Router::new().route(
+        "/graphql",
+        post(|| async {
+            Json(json!({
+                "data": {
+                    "Page": {
+                        "media": [{
+                            "id": 635,
+                            "title": {
+                                "romaji": null,
+                                "english": "Jubei-chan: The Ninja Girl",
+                                "native": "十兵衛ちゃん"
+                            },
+                            "synonyms": [],
+                            "coverImage": { "large": null },
+                            "episodes": 13,
+                            "duration": 24,
+                            "format": "TV",
+                            "genres": ["Action"],
+                            "averageScore": 72,
+                            "status": "FINISHED",
+                            "season": "SPRING",
+                            "startDate": { "year": 1999 },
+                            "nextAiringEpisode": null
+                        }]
+                    }
+                }
+            }))
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let http_client = AniListClient::with_endpoint(
+        build_http_client().unwrap(),
+        format!("http://{addr}/graphql"),
+        String::new(),
+        Arc::new(RateLimitManager::new()),
+    );
+    let results = http_client
+        .search_anime("Juubei-chan: Lovely Gantai no Himitsu")
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].title, "Jubei-chan: The Ninja Girl");
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn external_players_mpc_mpv_desktop_and_priority_work() {
+    use anilist_vlc_core::config::defaults::Defaults;
+    use anilist_vlc_core::infrastructure::players::desktop::{
+        classify_smtc_source, extract_title_from_window,
+    };
+    use anilist_vlc_core::infrastructure::players::mpc::{
+        parse_mpc_variables_html, MpcConfig, MpcPlayerAdapter,
+    };
+    use anilist_vlc_core::infrastructure::players::mpv::query_mpv_stream;
+    use anilist_vlc_core::infrastructure::players::MultiMediaPlayerAdapter;
+    use axum::routing::get;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    // 1. parse_mpc_variables_html handles MPC-HC playing, MPC-BE paused, and HTML entities
+    let hc_html = r#"
+      <html><head><title>MPC-HC WebServer</title></head><body>
+        <p id="file">Frieren - 01 &amp; 02 [1080p].mkv</p>
+        <p id="filepath">D:\Anime\Frieren - 01 &amp; 02 [1080p].mkv</p>
+        <p id="state">2</p>
+        <p id="position">125500</p>
+        <p id="duration">1440000</p>
+      </body></html>
+    "#;
+    let hc_vars = parse_mpc_variables_html(hc_html).unwrap();
+    assert_eq!(hc_vars.file, "Frieren - 01 & 02 [1080p].mkv");
+    assert_eq!(hc_vars.state, PlaybackState::Playing);
+    assert!((hc_vars.position_secs - 125.5).abs() < 0.01);
+    assert!((hc_vars.duration_secs - 1440.0).abs() < 0.01);
+    assert!(!hc_vars.is_mpc_be);
+
+    let be_html = r#"
+      <html><head><title>MPC-BE WebServer</title></head><body>
+        <p id="file"></p>
+        <p id="filepath">C:\Videos\Dungeon Meshi - 05 &#39;Special&#39;.mkv</p>
+        <p id="state">1</p>
+        <p id="position">60000</p>
+        <p id="duration">1420000</p>
+      </body></html>
+    "#;
+    let be_vars = parse_mpc_variables_html(be_html).unwrap();
+    assert_eq!(be_vars.file, "Dungeon Meshi - 05 'Special'.mkv");
+    assert_eq!(be_vars.state, PlaybackState::Paused);
+    assert!(be_vars.is_mpc_be);
+
+    // MpcPlayerAdapter polls mock /variables.html endpoint
+    let app = Router::new().route(
+        "/variables.html",
+        get(move || async move { hc_html.to_string() }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mpc = MpcPlayerAdapter::new(
+        build_http_client().unwrap(),
+        MpcConfig {
+            enabled: true,
+            host: "127.0.0.1".to_string(),
+            port: addr.port(),
+        },
+        5_000,
+    );
+    let mpc_status = mpc.get_playback_status().await.unwrap().unwrap();
+    assert_eq!(mpc_status.source, "mpchc");
+    assert_eq!(mpc_status.raw_title, "Frieren - 01 & 02 [1080p].mkv");
+    assert_eq!(mpc_status.state, PlaybackState::Playing);
+    assert!((mpc_status.length - 1440.0).abs() < 0.01);
+    assert!(mpc.is_connected());
+    server.abort();
+
+    // 2. query_mpv_stream skips async property-change events and handles filename vs media-title
+    let (mut client_stream, server_stream) = tokio::io::duplex(4096);
+    let mpv_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(server_stream);
+        let mut line = String::new();
+        for _ in 0..6 {
+            line.clear();
+            let _ = reader.read_line(&mut line).await.unwrap();
+        }
+        let writer = reader.get_mut();
+        writer
+            .write_all(
+                concat!(
+                    r#"{"event":"property-change","name":"time-pos","data":410.0}"#,
+                    "\n",
+                    r#"{"data":false,"request_id":1,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":"[Sub] Apothecary Diaries - 08.mkv","request_id":2,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":"Ignored Title","request_id":3,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":410.5,"request_id":4,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":1440.0,"request_id":5,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":false,"request_id":6,"error":"success"}"#,
+                    "\n",
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+    });
+    let mpv_snap = query_mpv_stream(&mut client_stream).await.unwrap();
+    mpv_task.await.unwrap();
+    assert_eq!(mpv_snap.title, "[Sub] Apothecary Diaries - 08.mkv");
+    assert_eq!(mpv_snap.state, PlaybackState::Playing);
+    assert!((mpv_snap.position_secs - 410.5).abs() < 0.01);
+    assert!((mpv_snap.duration_secs - 1440.0).abs() < 0.01);
+
+    // HTTP stream filename falls back to media-title; idle-active reports Stopped
+    let (mut client_http, server_http) = tokio::io::duplex(4096);
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(server_http);
+        let mut line = String::new();
+        for _ in 0..6 {
+            line.clear();
+            let _ = reader.read_line(&mut line).await.unwrap();
+        }
+        let writer = reader.get_mut();
+        writer
+            .write_all(
+                concat!(
+                    r#"{"data":false,"request_id":1,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":"https://cdn.example.com/ep03.m3u8","request_id":2,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":"Bocchi the Rock! - 03","request_id":3,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":100.0,"request_id":4,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":1400.0,"request_id":5,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":true,"request_id":6,"error":"success"}"#,
+                    "\n",
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+    });
+    let mpv_http = query_mpv_stream(&mut client_http).await.unwrap();
+    assert_eq!(mpv_http.title, "Bocchi the Rock! - 03");
+    assert_eq!(mpv_http.state, PlaybackState::Paused);
+
+    let (mut client_idle, server_idle) = tokio::io::duplex(4096);
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(server_idle);
+        let mut line = String::new();
+        for _ in 0..6 {
+            line.clear();
+            let _ = reader.read_line(&mut line).await.unwrap();
+        }
+        let writer = reader.get_mut();
+        writer
+            .write_all(
+                concat!(
+                    r#"{"data":true,"request_id":1,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":"","request_id":2,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":"","request_id":3,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":0,"request_id":4,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":0,"request_id":5,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":false,"request_id":6,"error":"success"}"#,
+                    "\n",
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+    });
+    let mpv_idle = query_mpv_stream(&mut client_idle).await.unwrap();
+    assert_eq!(mpv_idle.state, PlaybackState::Stopped);
+
+    // 3. SMTC classification & window title extraction
+    assert_eq!(classify_smtc_source("chrome.exe", true), None);
+    assert_eq!(classify_smtc_source("MSEdge", true), None);
+    assert_eq!(classify_smtc_source("firefox.exe", true), None);
+    assert_eq!(classify_smtc_source("Spotify.exe", false), None);
+    assert_eq!(classify_smtc_source("vlc.exe", true), None);
+    assert_eq!(
+        classify_smtc_source("Microsoft.ZuneVideo_8wekyb3d8bbwe!Microsoft.ZuneVideo", true),
+        Some("movies_tv")
+    );
+    assert_eq!(
+        classify_smtc_source("Microsoft.WindowsMediaPlayer", true),
+        Some("wmp")
+    );
+    assert_eq!(classify_smtc_source("PotPlayerMini64.exe", true), Some("potplayer"));
+    assert_eq!(classify_smtc_source("XBMCFoundation.Kodi", true), Some("kodi"));
+    assert_eq!(classify_smtc_source("com.example.videoplayer", true), Some("desktop"));
+    assert_eq!(classify_smtc_source("com.example.audioplayer", false), None);
+
+    assert_eq!(
+        extract_title_from_window("PotPlayerMini64.exe", "PotPlayer64", "Frieren - 01.mkv - PotPlayer"),
+        Some(("potplayer", "Frieren - 01.mkv".to_string()))
+    );
+    assert_eq!(
+        extract_title_from_window("mpc-hc64.exe", "MediaPlayerClassicW", "Kaguya - 02.mkv - MPC-HC"),
+        Some(("mpchc", "Kaguya - 02.mkv".to_string()))
+    );
+    assert_eq!(
+        extract_title_from_window("mpc-be64.exe", "MediaPlayerClassicW", "Oshi no Ko - 03.mkv - MPC-BE"),
+        Some(("mpcbe", "Oshi no Ko - 03.mkv".to_string()))
+    );
+    assert_eq!(
+        extract_title_from_window("mpv.exe", "mpv", "Odd Taxi - 04.mkv - mpv"),
+        Some(("mpv", "Odd Taxi - 04.mkv".to_string()))
+    );
+    assert_eq!(
+        extract_title_from_window("KMPlayer64.exe", "KMPlayer", "Vinland Saga - 05.mkv - KMPlayer 64X"),
+        Some(("kmplayer", "Vinland Saga - 05.mkv".to_string()))
+    );
+    assert_eq!(
+        extract_title_from_window("GOM.exe", "GomPlayer1.x", "Mob Psycho 100 - 06.mkv - GOM Player"),
+        Some(("gom", "Mob Psycho 100 - 06.mkv".to_string()))
+    );
+    assert_eq!(
+        extract_title_from_window("smplayer.exe", "Qt", "Steins;Gate - 07.mkv - SMPlayer"),
+        Some(("smplayer", "Steins;Gate - 07.mkv".to_string()))
+    );
+    assert_eq!(extract_title_from_window("vlc.exe", "Qt", "Anime - 01.mkv - VLC"), None);
+    assert_eq!(extract_title_from_window("PotPlayerMini64.exe", "PotPlayer64", "PotPlayer"), None);
+    assert_eq!(extract_title_from_window("mpc-hc64.exe", "MediaPlayerClassicW", "Options"), None);
+
+    // 4. MultiMediaPlayerAdapter prioritizes Playing(length>0) > Playing(length==0) > Paused
+    struct StubPlayer(Option<PlaybackStatus>);
+    #[async_trait]
+    impl MediaPlayerAdapter for StubPlayer {
+        async fn get_playback_status(&self) -> AppResult<Option<PlaybackStatus>> {
+            Ok(self.0.clone())
+        }
+        fn get_health_status(&self) -> anilist_vlc_core::domain::models::HealthSnapshot {
+            anilist_vlc_core::domain::models::HealthSnapshot {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+            }
+        }
+    }
+
+    let make_pb = |src: &str, state: PlaybackState, length: f64| PlaybackStatus {
+        source: src.to_string(),
+        raw_title: "Show - 01".to_string(),
+        episode_hint: None,
+        alt_titles: vec![],
+        length,
+        time: 10.0,
+        state,
+    };
+
+    let multi_exact = MultiMediaPlayerAdapter::new(vec![
+        Arc::new(StubPlayer(Some(make_pb("paused", PlaybackState::Paused, 1400.0)))),
+        Arc::new(StubPlayer(Some(make_pb("window", PlaybackState::Playing, 0.0)))),
+        Arc::new(StubPlayer(Some(make_pb("ipc", PlaybackState::Playing, 1400.0)))),
+    ]);
+    assert_eq!(multi_exact.get_playback_status().await.unwrap().unwrap().source, "ipc");
+
+    let multi_fallback = MultiMediaPlayerAdapter::new(vec![
+        Arc::new(StubPlayer(Some(make_pb("paused", PlaybackState::Paused, 1400.0)))),
+        Arc::new(StubPlayer(Some(make_pb("window", PlaybackState::Playing, 0.0)))),
+    ]);
+    assert_eq!(multi_fallback.get_playback_status().await.unwrap().unwrap().source, "window");
+
+    // 5. Legacy config.json without "players" enables all integrations with defaults
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("legacy_players.json");
+    std::fs::write(&cfg_path, r#"{ "vlc": { "port": 8080 } }"#).unwrap();
+    let cfg = ConfigStore::new_at(cfg_path).unwrap().get_settings();
+    assert!(cfg.players.mpc_enabled);
+    assert_eq!(cfg.players.mpc_host, "127.0.0.1");
+    assert_eq!(cfg.players.mpc_port, 13_579);
+    assert!(cfg.players.mpv_enabled);
+    assert_eq!(cfg.players.mpv_ipc_path, Defaults::MPV_IPC_PATH);
+    assert!(cfg.players.desktop_players_enabled);
+}
+
+#[tokio::test]
+async fn smtc_timeline_extrapolation_and_web_interpolation_seek_wakeup_work() {
+    use anilist_vlc_core::infrastructure::players::desktop::compute_smtc_timeline;
+
+    // 1. SMTC timeline projects live playback elapsed time at 1.0x and 1.5x, freezes when paused, clamps to length
+    let unix_epoch_winrt: i64 = 116_444_736_000_000_000;
+    let base_unix_ms: u64 = 1_700_000_000_000;
+    let last_updated = unix_epoch_winrt + (base_unix_ms as i64) * 10_000;
+    let end_ticks = 1440_i64 * 10_000_000;
+    let pos_ticks = 120_i64 * 10_000_000;
+
+    let (len1, live1) = compute_smtc_timeline(
+        0,
+        end_ticks,
+        pos_ticks,
+        last_updated,
+        base_unix_ms + 10_000,
+        true,
+        1.0,
+    );
+    assert!((len1 - 1440.0).abs() < 0.01);
+    assert!((live1 - 130.0).abs() < 0.01);
+
+    let (_, live_fast) = compute_smtc_timeline(
+        0,
+        end_ticks,
+        pos_ticks,
+        last_updated,
+        base_unix_ms + 10_000,
+        true,
+        1.5,
+    );
+    assert!((live_fast - 135.0).abs() < 0.01);
+
+    let (_, paused_pos) = compute_smtc_timeline(
+        0,
+        end_ticks,
+        pos_ticks,
+        last_updated,
+        base_unix_ms + 30_000,
+        false,
+        1.0,
+    );
+    assert!((paused_pos - 120.0).abs() < 0.01);
+
+    let (_, clamped) = compute_smtc_timeline(
+        0,
+        end_ticks,
+        1435_i64 * 10_000_000,
+        last_updated,
+        base_unix_ms + 60_000,
+        true,
+        1.0,
+    );
+    assert!((clamped - 1440.0).abs() < 0.01);
+
+    let (_, missing_ts) =
+        compute_smtc_timeline(0, end_ticks, pos_ticks, 0, base_unix_ms + 60_000, true, 1.0);
+    assert!((missing_ts - 120.0).abs() < 0.01);
+
+    // 2. WebMediaPlayerAdapter interpolates time while playing (respecting playbackRate) and wakes on seek / episode change
+    let wake = Arc::new(Notify::new());
+    let adapter = WebMediaPlayerAdapter::new(0, Some(Arc::clone(&wake)));
+    let port = adapter.start().await.unwrap();
+    let http = build_http_client().unwrap();
+    let sync_url = format!("http://127.0.0.1:{port}/api/sync");
+
+    http.post(&sync_url)
+        .json(&json!({
+            "source": "animepahe",
+            "title": "Nia Liston: The Merciless Maiden",
+            "episode": "11",
+            "length": 1440,
+            "time": 100,
+            "playbackRate": 2.0,
+            "state": "playing"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), wake.notified())
+            .await
+            .is_ok()
+    );
+
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    let interpolated = adapter.get_playback_status().await.unwrap().unwrap();
+    assert!(
+        interpolated.time >= 100.6 && interpolated.time <= 103.5,
+        "expected ~100.9s interpolated time at 2x speed, got {}",
+        interpolated.time
+    );
+
+    // Seek forward >= 2.5s wakes orchestrator immediately
+    http.post(&sync_url)
+        .json(&json!({
+            "source": "animepahe",
+            "title": "Nia Liston: The Merciless Maiden",
+            "episode": "11",
+            "length": 1440,
+            "time": 300,
+            "playbackRate": 2.0,
+            "state": "playing"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), wake.notified())
+            .await
+            .is_ok()
+    );
+
+    // Episode change wakes orchestrator immediately
+    http.post(&sync_url)
+        .json(&json!({
+            "source": "animepahe",
+            "title": "Nia Liston: The Merciless Maiden",
+            "episode": "12",
+            "length": 1440,
+            "time": 300,
+            "playbackRate": 1.0,
+            "state": "playing"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), wake.notified())
+            .await
+            .is_ok()
+    );
 
     adapter.stop().await;
 }

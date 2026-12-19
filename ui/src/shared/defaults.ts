@@ -8,6 +8,9 @@ export const FALLBACK_APP_METADATA: AppMetadata = {
   defaults: {
     vlcHost: '127.0.0.1',
     vlcPort: 8080,
+    mpcHost: '127.0.0.1',
+    mpcPort: 13579,
+    mpvIpcPath: '\\\\.\\pipe\\mpvsocket',
     webSyncPort: 47392,
     pollIntervalMs: 5000,
     syncThresholdPercent: 80,

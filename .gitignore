@@ -1,8 +1,12 @@
 # Environment variables
 .env
+.env.*
+!.env.example
 
 # Logs
+logs/
 *.log
+npm-debug.log*
 
 # OS-specific files
 .DS_Store
@@ -29,8 +33,13 @@ src-tauri/gen
 # Node / UI
 node_modules/
 ui/node_modules/
+dist/
 ui/dist/
+dist-ssr/
+.vite/
 ui/.vite/
+*.local
+*.tsbuildinfo
 
 # Release artifacts
 release/
