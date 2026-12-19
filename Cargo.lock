@@ -65,6 +65,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "url",
+ "windows",
 ]
 
 [[package]]

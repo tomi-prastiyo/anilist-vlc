@@ -8,10 +8,10 @@ use crate::config::{
     TitleMappingRule, TitleMappingStore, VlcSettings,
 };
 use crate::domain::models::{
-    AniListHealth, AppSnapshot, AuthProfile, ConnectionStatus, DiscordHealth, FuzzyDate,
-    HealthSnapshot, MediaInfo, MediaListStatus, SaveProgressDates, ServiceHealth,
-    SyncProgressResult, UpdateLibraryEntryInput, UserLibraryResponse, UserMediaListEntry,
-    VlcHealth, VlcTestResult, WebHealth,
+    AniListHealth, AppSnapshot, AuthProfile, ConnectionStatus, DiscordHealth,
+    ExternalPlayersHealth, FuzzyDate, HealthSnapshot, MediaInfo, MediaListStatus,
+    SaveProgressDates, ServiceHealth, SyncProgressResult, UpdateLibraryEntryInput,
+    UserLibraryResponse, UserMediaListEntry, VlcHealth, VlcTestResult, WebHealth,
 };
 use crate::domain::ports::{
     AnimeClient, AuthCallbackHandler, AuthService, MediaPlayerAdapter, PresenceService,
@@ -22,8 +22,11 @@ use crate::infrastructure::anilist::{AniListAuthService, AniListClient};
 use crate::infrastructure::cache::DiskCacheStore;
 use crate::infrastructure::discord::DiscordPresenceAdapter;
 use crate::infrastructure::http::build_http_client;
+use crate::infrastructure::players::mpc::MpcConfig;
+use crate::infrastructure::players::mpv::MpvConfig;
 use crate::infrastructure::players::{
-    MultiMediaPlayerAdapter, VlcPlayerAdapter, WebMediaPlayerAdapter,
+    DesktopMediaAdapter, MpcPlayerAdapter, MpvPlayerAdapter, MultiMediaPlayerAdapter,
+    VlcPlayerAdapter, WebMediaPlayerAdapter,
 };
 use crate::infrastructure::rate_limit::RateLimitManager;
 use crate::infrastructure::translator::GoogleTranslateAdapter;
@@ -38,6 +41,9 @@ pub type AuthCompletedFn = Arc<dyn Fn() + Send + Sync>;
 
 struct RunningServices {
     vlc_adapter: Arc<VlcPlayerAdapter>,
+    mpc_adapter: Arc<MpcPlayerAdapter>,
+    mpv_adapter: Arc<MpvPlayerAdapter>,
+    desktop_adapter: Arc<DesktopMediaAdapter>,
     web_adapter: Arc<WebMediaPlayerAdapter>,
     discord_adapter: Arc<DiscordPresenceAdapter>,
     orchestrator: Arc<SyncOrchestrator>,
@@ -69,6 +75,9 @@ pub struct ServiceManager {
 #[derive(Default)]
 struct HealthHandles {
     vlc: Option<Arc<VlcPlayerAdapter>>,
+    mpc: Option<Arc<MpcPlayerAdapter>>,
+    mpv: Option<Arc<MpvPlayerAdapter>>,
+    desktop: Option<Arc<DesktopMediaAdapter>>,
     web: Option<Arc<WebMediaPlayerAdapter>>,
     discord: Option<Arc<DiscordPresenceAdapter>>,
 }
@@ -206,6 +215,29 @@ impl ServiceManager {
             latest.vlc.clone(),
             latest.sync.poll_interval_ms,
         ));
+        let mpc_adapter = Arc::new(MpcPlayerAdapter::new(
+            self.http.clone(),
+            MpcConfig {
+                enabled: latest.players.mpc_enabled,
+                host: latest.players.mpc_host.clone(),
+                port: latest.players.mpc_port,
+            },
+            latest.sync.poll_interval_ms,
+        ));
+        let mpv_adapter = Arc::new(MpvPlayerAdapter::new(
+            MpvConfig {
+                enabled: latest.players.mpv_enabled,
+                ipc_path: latest.players.mpv_ipc_path.clone(),
+            },
+            latest.sync.poll_interval_ms,
+        ));
+        let mpc_for_skip = Arc::clone(&mpc_adapter);
+        let mpv_for_skip = Arc::clone(&mpv_adapter);
+        let desktop_adapter = Arc::new(DesktopMediaAdapter::new(
+            latest.players.desktop_players_enabled,
+            Arc::new(move || mpc_for_skip.is_connected()),
+            Arc::new(move || mpv_for_skip.is_connected()),
+        ));
         let auth_bridge = Arc::new(ServiceAuthCallbackBridge {
             manager: Arc::downgrade(self),
         });
@@ -218,6 +250,9 @@ impl ServiceManager {
 
         let media_player = Arc::new(MultiMediaPlayerAdapter::new(vec![
             vlc_adapter.clone(),
+            mpc_adapter.clone(),
+            mpv_adapter.clone(),
+            desktop_adapter.clone(),
             web_adapter.clone(),
         ]));
 
@@ -241,6 +276,9 @@ impl ServiceManager {
                 .write()
                 .expect("health handles lock poisoned");
             handles.vlc = Some(Arc::clone(&vlc_adapter));
+            handles.mpc = Some(Arc::clone(&mpc_adapter));
+            handles.mpv = Some(Arc::clone(&mpv_adapter));
+            handles.desktop = Some(Arc::clone(&desktop_adapter));
             handles.web = Some(Arc::clone(&web_adapter));
             handles.discord = Some(Arc::clone(&discord_adapter));
         }
@@ -295,6 +333,9 @@ impl ServiceManager {
 
         *self.running.lock().await = Some(RunningServices {
             vlc_adapter,
+            mpc_adapter,
+            mpv_adapter,
+            desktop_adapter,
             web_adapter,
             discord_adapter,
             orchestrator,
@@ -312,6 +353,9 @@ impl ServiceManager {
                 .write()
                 .expect("health handles lock poisoned");
             handles.vlc = None;
+            handles.mpc = None;
+            handles.mpv = None;
+            handles.desktop = None;
             handles.web = None;
             handles.discord = None;
         }
@@ -348,16 +392,19 @@ impl ServiceManager {
             }
         }
 
-        let (vlc, web, discord, orch) = {
+        let (vlc, mpc, mpv, desktop, web, discord, orch) = {
             let guard = self.running.lock().await;
             match guard.as_ref() {
                 Some(rt) => (
                     Some(Arc::clone(&rt.vlc_adapter)),
+                    Some(Arc::clone(&rt.mpc_adapter)),
+                    Some(Arc::clone(&rt.mpv_adapter)),
+                    Some(Arc::clone(&rt.desktop_adapter)),
                     Some(Arc::clone(&rt.web_adapter)),
                     Some(Arc::clone(&rt.discord_adapter)),
                     Some(Arc::clone(&rt.orchestrator)),
                 ),
-                None => (None, None, None, None),
+                None => (None, None, None, None, None, None, None),
             }
         };
 
@@ -368,6 +415,38 @@ impl ServiceManager {
         } else if prev.sync.poll_interval_ms != updated.sync.poll_interval_ms {
             if let Some(ref vlc) = vlc {
                 vlc.update_poll_base(updated.sync.poll_interval_ms);
+            }
+        }
+
+        if prev.players != updated.players {
+            if let Some(ref mpc) = mpc {
+                mpc.update_config(
+                    MpcConfig {
+                        enabled: updated.players.mpc_enabled,
+                        host: updated.players.mpc_host.clone(),
+                        port: updated.players.mpc_port,
+                    },
+                    updated.sync.poll_interval_ms,
+                );
+            }
+            if let Some(ref mpv) = mpv {
+                mpv.update_config(
+                    MpvConfig {
+                        enabled: updated.players.mpv_enabled,
+                        ipc_path: updated.players.mpv_ipc_path.clone(),
+                    },
+                    updated.sync.poll_interval_ms,
+                );
+            }
+            if let Some(ref desktop) = desktop {
+                desktop.set_enabled(updated.players.desktop_players_enabled);
+            }
+        } else if prev.sync.poll_interval_ms != updated.sync.poll_interval_ms {
+            if let Some(ref mpc) = mpc {
+                mpc.update_poll_base(updated.sync.poll_interval_ms);
+            }
+            if let Some(ref mpv) = mpv {
+                mpv.update_poll_base(updated.sync.poll_interval_ms);
             }
         }
 
@@ -386,6 +465,7 @@ impl ServiceManager {
         if let Some(ref orch) = orch {
             orch.notify_health_changed();
             if prev.vlc != updated.vlc
+                || prev.players != updated.players
                 || prev.anilist != updated.anilist
                 || prev.sync.threshold_percent != updated.sync.threshold_percent
                 || prev.sync.auto_sync_paused != updated.sync.auto_sync_paused
@@ -752,6 +832,11 @@ fn build_health_from(
     let authenticated = settings.anilist.is_authenticated();
     let profile = settings.anilist.profile();
 
+    let enabled_count = u8::from(settings.players.mpc_enabled)
+        + u8::from(settings.players.mpv_enabled)
+        + u8::from(settings.players.desktop_players_enabled);
+    let players_health = build_external_players_health(settings, handles, enabled_count);
+
     ServiceHealth {
         vlc: VlcHealth {
             status: vlc_health.status,
@@ -759,6 +844,7 @@ fn build_health_from(
             host: settings.vlc.host.clone(),
             port: settings.vlc.port,
         },
+        players: players_health,
         web: WebHealth {
             status: web_health.status,
             message: web_health.message,
@@ -775,5 +861,68 @@ fn build_health_from(
             authenticated,
             profile,
         },
+    }
+}
+
+fn build_external_players_health(
+    settings: &AppSettings,
+    handles: &HealthHandles,
+    enabled_count: u8,
+) -> ExternalPlayersHealth {
+    if let Some(ref mpc) = handles.mpc {
+        if mpc.is_connected() {
+            let label = match mpc.active_source().as_deref() {
+                Some("mpcbe") => "MPC-BE",
+                _ => "MPC-HC",
+            };
+            return ExternalPlayersHealth {
+                status: ConnectionStatus::Online,
+                message: format!(
+                    "Connected to {label} ({}:{})",
+                    settings.players.mpc_host, settings.players.mpc_port
+                ),
+                active_player: Some(label.to_string()),
+                enabled_count,
+            };
+        }
+    }
+
+    if let Some(ref mpv) = handles.mpv {
+        if mpv.is_connected() {
+            return ExternalPlayersHealth {
+                status: ConnectionStatus::Online,
+                message: "Connected to mpv IPC".to_string(),
+                active_player: Some("mpv".to_string()),
+                enabled_count,
+            };
+        }
+    }
+
+    if let Some(ref desktop) = handles.desktop {
+        if let Some(src) = desktop.active_source() {
+            let label = crate::application::formatters::format_source_label(&src);
+            return ExternalPlayersHealth {
+                status: ConnectionStatus::Online,
+                message: format!("Tracking {label}"),
+                active_player: Some(label),
+                enabled_count,
+            };
+        }
+    }
+
+    if enabled_count == 0 {
+        return ExternalPlayersHealth {
+            status: ConnectionStatus::Unconfigured,
+            message: "Disabled in settings".to_string(),
+            active_player: None,
+            enabled_count: 0,
+        };
+    }
+
+    ExternalPlayersHealth {
+        status: ConnectionStatus::Online,
+        message: "Listening for MPC-HC, mpv, PotPlayer & Windows players".to_string(),
+        active_player: None,
+        enabled_count,
     }
 }

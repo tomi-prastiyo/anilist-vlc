@@ -386,8 +386,31 @@ pub struct AniListHealth {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ExternalPlayersHealth {
+    pub status: ConnectionStatus,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_player: Option<String>,
+    pub enabled_count: u8,
+}
+
+impl Default for ExternalPlayersHealth {
+    fn default() -> Self {
+        Self {
+            status: ConnectionStatus::Unconfigured,
+            message: "Not started".to_string(),
+            active_player: None,
+            enabled_count: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ServiceHealth {
     pub vlc: VlcHealth,
+    #[serde(default)]
+    pub players: ExternalPlayersHealth,
     pub web: WebHealth,
     pub discord: DiscordHealth,
     pub anilist: AniListHealth,

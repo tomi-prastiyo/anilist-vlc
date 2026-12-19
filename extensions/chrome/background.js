@@ -139,7 +139,7 @@ async function syncCustomSiteScriptsInternal() {
         {
           id: IFRAME_PLAYER_SCRIPT_ID,
           matches: iframeMatches,
-          js: ['shared/syncClient.js', 'content/iframePlayer.js'],
+          js: ['shared/hostUtils.js', 'shared/syncClient.js', 'content/iframePlayer.js'],
           runAt: 'document_end',
           allFrames: true,
           matchOriginAsFallback: true,
@@ -166,7 +166,7 @@ async function syncCustomSiteScriptsInternal() {
           chrome.scripting
             .executeScript({
               target: { tabId: tab.id, allFrames: true },
-              files: ['shared/syncClient.js', 'content/iframePlayer.js'],
+              files: ['shared/hostUtils.js', 'shared/syncClient.js', 'content/iframePlayer.js'],
             })
             .catch(() => {});
         }
@@ -370,6 +370,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         episode: meta.episode,
         length,
         time: request.data?.time || 0,
+        playbackRate: request.data?.playbackRate,
         state,
       });
       sendResponse({ success: true, data });

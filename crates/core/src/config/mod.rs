@@ -140,13 +140,53 @@ impl Default for SyncPreferences {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayersSettings {
+    #[serde(default = "default_true")]
+    pub mpc_enabled: bool,
+    pub mpc_host: String,
+    pub mpc_port: u16,
+    #[serde(default = "default_true")]
+    pub mpv_enabled: bool,
+    pub mpv_ipc_path: String,
+    #[serde(default = "default_true")]
+    pub desktop_players_enabled: bool,
+}
+
+impl Default for PlayersSettings {
+    fn default() -> Self {
+        Self {
+            mpc_enabled: true,
+            mpc_host: Defaults::MPC_HOST.to_string(),
+            mpc_port: Defaults::MPC_PORT,
+            mpv_enabled: true,
+            mpv_ipc_path: Defaults::MPV_IPC_PATH.to_string(),
+            desktop_players_enabled: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub vlc: VlcSettings,
+    #[serde(default)]
+    pub players: PlayersSettings,
     pub anilist: AniListSettings,
     pub discord: DiscordSettings,
     pub sync: SyncPreferences,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayersSettingsPatch {
+    pub mpc_enabled: Option<bool>,
+    pub mpc_host: Option<String>,
+    pub mpc_port: Option<u16>,
+    pub mpv_enabled: Option<bool>,
+    pub mpv_ipc_path: Option<String>,
+    pub desktop_players_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -194,6 +234,7 @@ pub struct SyncPreferencesPatch {
 #[serde(rename_all = "camelCase")]
 pub struct AppSettingsPatch {
     pub vlc: Option<VlcSettingsPatch>,
+    pub players: Option<PlayersSettingsPatch>,
     pub anilist: Option<AniListSettingsPatch>,
     pub discord: Option<DiscordSettingsPatch>,
     pub sync: Option<SyncPreferencesPatch>,
@@ -247,8 +288,20 @@ pub(crate) struct RawSyncConfig {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct RawPlayersConfig {
+    pub mpc_enabled: Option<Value>,
+    pub mpc_host: Option<Value>,
+    pub mpc_port: Option<Value>,
+    pub mpv_enabled: Option<Value>,
+    pub mpv_ipc_path: Option<Value>,
+    pub desktop_players_enabled: Option<Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct RawConfig {
     pub vlc: Option<RawVlcConfig>,
+    pub players: Option<RawPlayersConfig>,
     pub anilist: Option<RawAniListConfig>,
     pub discord: Option<RawDiscordConfig>,
     pub sync: Option<RawSyncConfig>,
@@ -322,6 +375,7 @@ where
 
 pub(crate) fn normalize_raw_config_with_env(raw: RawConfig, use_env: bool) -> AppSettings {
     let vlc_raw = raw.vlc.unwrap_or_default();
+    let players_raw = raw.players.unwrap_or_default();
     let anilist_raw = raw.anilist.unwrap_or_default();
     let discord_raw = raw.discord.unwrap_or_default();
     let sync_raw = raw.sync.unwrap_or_default();
@@ -362,6 +416,30 @@ pub(crate) fn normalize_raw_config_with_env(raw: RawConfig, use_env: bool) -> Ap
                 ValidationLimits::PORT_MAX,
             ),
             password: vlc_password,
+        },
+        players: PlayersSettings {
+            mpc_enabled: !matches!(players_raw.mpc_enabled, Some(Value::Bool(false))),
+            mpc_host: first_non_empty(vec![
+                clean_string_value(players_raw.mpc_host.as_ref()),
+                Defaults::MPC_HOST.to_string(),
+            ]),
+            mpc_port: clamp_int(
+                players_raw.mpc_port.as_ref(),
+                None,
+                false,
+                Defaults::MPC_PORT,
+                ValidationLimits::PORT_MIN,
+                ValidationLimits::PORT_MAX,
+            ),
+            mpv_enabled: !matches!(players_raw.mpv_enabled, Some(Value::Bool(false))),
+            mpv_ipc_path: first_non_empty(vec![
+                clean_string_value(players_raw.mpv_ipc_path.as_ref()),
+                Defaults::MPV_IPC_PATH.to_string(),
+            ]),
+            desktop_players_enabled: !matches!(
+                players_raw.desktop_players_enabled,
+                Some(Value::Bool(false))
+            ),
         },
         anilist: AniListSettings {
             client_id: first_non_empty(vec![
@@ -446,6 +524,27 @@ pub(crate) fn apply_patch(current: &AppSettings, patch: AppSettingsPatch) -> App
         }
         if let Some(password) = vlc.password {
             next.vlc.password = password;
+        }
+    }
+
+    if let Some(players) = patch.players {
+        if let Some(mpc_enabled) = players.mpc_enabled {
+            next.players.mpc_enabled = mpc_enabled;
+        }
+        if let Some(mpc_host) = players.mpc_host {
+            next.players.mpc_host = mpc_host;
+        }
+        if let Some(mpc_port) = players.mpc_port {
+            next.players.mpc_port = mpc_port;
+        }
+        if let Some(mpv_enabled) = players.mpv_enabled {
+            next.players.mpv_enabled = mpv_enabled;
+        }
+        if let Some(mpv_ipc_path) = players.mpv_ipc_path {
+            next.players.mpv_ipc_path = mpv_ipc_path;
+        }
+        if let Some(desktop_players_enabled) = players.desktop_players_enabled {
+            next.players.desktop_players_enabled = desktop_players_enabled;
         }
     }
 

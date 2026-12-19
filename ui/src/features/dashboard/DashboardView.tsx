@@ -339,6 +339,20 @@ export function DashboardView({
           />
 
           <ServiceStatusCard
+            title="Other Video Players"
+            description={health.players.message}
+            status={health.players.status}
+            badgeLabel={
+              health.players.enabledCount === 0
+                ? 'Disabled'
+                : health.players.activePlayer
+                  ? 'Active'
+                  : 'Listening'
+            }
+            icon={<MonitorPlay size={18} />}
+          />
+
+          <ServiceStatusCard
             title="Web Browser Extension"
             description={health.web.message}
             status={health.web.status}

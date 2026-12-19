@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   BookOpen,
   ExternalLink,
@@ -49,11 +50,30 @@ export function NowPlayingCard({
   onOpenOverride,
   onOpenExternal,
 }: NowPlayingCardProps) {
+  const [displayTime, setDisplayTime] = useState(nowPlaying?.time ?? 0);
+  const npTime = nowPlaying?.time ?? 0;
+  const npLength = nowPlaying?.length ?? 0;
+  const npState = nowPlaying?.state ?? 'stopped';
+  const npRawTitle = nowPlaying?.rawTitle ?? '';
+
+  useEffect(() => {
+    setDisplayTime(npTime);
+    if (npState !== 'playing' || npLength <= 0) {
+      return;
+    }
+    const anchoredAt = Date.now();
+    const timer = window.setInterval(() => {
+      const elapsed = Math.max(0, (Date.now() - anchoredAt) / 1000);
+      setDisplayTime(Math.min(npLength, npTime + elapsed));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [npTime, npLength, npState, npRawTitle]);
+
   if (!nowPlaying) {
     return (
       <Card
         title="Now Playing"
-        subtitle="Waiting for VLC or supported browser playback"
+        subtitle="Waiting for local video players or browser playback"
         icon={<Film size={18} />}
         action={
           autoSyncPaused ? (
@@ -75,11 +95,16 @@ export function NowPlayingCard({
               <span>{getTimeOfDayHiyoriQuote()}</span>
             </div>
             <p className="ui-card-subtitle">
-              Play an anime episode in VLC Media Player or on supported streaming
-              platforms to start tracking automatically.
+              Play an anime episode in VLC, MPC-HC/BE, mpv, PotPlayer, Windows
+              Media Player, or on supported streaming platforms to start
+              tracking automatically.
             </p>
             <div className="hiyori-source-chips">
               <span className="source-chip">VLC</span>
+              <span className="source-chip">MPC-HC</span>
+              <span className="source-chip">mpv</span>
+              <span className="source-chip">PotPlayer</span>
+              <span className="source-chip">Media Player</span>
               <span className="source-chip">Bilibili</span>
               <span className="source-chip">Crunchyroll</span>
               <span className="source-chip">Disney+</span>
@@ -164,10 +189,10 @@ export function NowPlayingCard({
             </div>
 
             <ProgressBar
-              value={hasKnownDuration ? nowPlaying.time : 0}
+              value={hasKnownDuration ? displayTime : 0}
               max={hasKnownDuration ? nowPlaying.length : 1}
               tone={nowPlaying.syncStatus === 'synced' ? 'success' : 'accent'}
-              label={hasKnownDuration ? formatClock(nowPlaying.time) : '--:--'}
+              label={hasKnownDuration ? formatClock(displayTime) : '--:--'}
               rightLabel={
                 hasKnownDuration ? formatClock(nowPlaying.length) : '--:--'
               }
@@ -183,7 +208,9 @@ export function NowPlayingCard({
                   </>
                 ) : (
                   nowPlaying.syncMessage ||
-                  `Auto-syncs at ${thresholdPercent}% of the episode`
+                  (hasKnownDuration
+                    ? `Auto-syncs at ${thresholdPercent}% of the episode`
+                    : 'Detected via window title — use Sync Now (or enable Web UI / IPC for auto-sync)')
                 )}
               </span>
               <div className="row-actions now-playing-actions">

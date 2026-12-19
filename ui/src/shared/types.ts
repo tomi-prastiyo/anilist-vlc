@@ -105,6 +105,15 @@ export interface VlcSettings {
   password: string;
 }
 
+export interface PlayersSettings {
+  mpcEnabled: boolean;
+  mpcHost: string;
+  mpcPort: number;
+  mpvEnabled: boolean;
+  mpvIpcPath: string;
+  desktopPlayersEnabled: boolean;
+}
+
 export interface AniListSettings {
   clientId: string;
   clientSecret?: string;
@@ -131,6 +140,7 @@ export interface SyncPreferences {
 
 export interface AppSettings {
   vlc: VlcSettings;
+  players: PlayersSettings;
   anilist: AniListSettings;
   discord: DiscordSettings;
   sync: SyncPreferences;
@@ -138,6 +148,7 @@ export interface AppSettings {
 
 export interface AppSettingsPatch {
   vlc?: Partial<VlcSettings>;
+  players?: Partial<PlayersSettings>;
   anilist?: Partial<AniListSettings>;
   discord?: Partial<DiscordSettings>;
   sync?: Partial<SyncPreferences>;
@@ -163,6 +174,12 @@ export interface ServiceHealth {
     message: string;
     host: string;
     port: number;
+  };
+  players: {
+    status: ConnectionStatus;
+    message: string;
+    activePlayer?: string;
+    enabledCount: number;
   };
   web: {
     status: ConnectionStatus;
@@ -245,6 +262,9 @@ export interface AppSnapshot {
 export interface MetadataDefaults {
   vlcHost: string;
   vlcPort: number;
+  mpcHost: string;
+  mpcPort: number;
+  mpvIpcPath: string;
   webSyncPort: number;
   pollIntervalMs: number;
   syncThresholdPercent: number;

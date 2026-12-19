@@ -49,11 +49,16 @@ test('Chrome extension manifest.json is valid and all referenced files exist', (
   assert.ok(backgroundSrc.includes('resolveTabMetaFallback'));
   assert.ok(backgroundSrc.includes('activeFrameByTab'));
   assert.ok(backgroundSrc.includes('iframeNotice'));
+  assert.ok(backgroundSrc.includes("js: ['shared/hostUtils.js', 'shared/syncClient.js', 'content/iframePlayer.js']"));
+  assert.ok(backgroundSrc.includes('playbackRate: request.data?.playbackRate'));
   assert.ok(backgroundSrc.includes('lastSync'));
   assert.ok(backgroundSrc.includes('SLIDER_SELECTOR'));
   assert.ok(syncClientSrc.includes('shadowRoot'));
   assert.ok(syncClientSrc.includes('seekable'));
   assert.ok(syncClientSrc.includes('loadedmetadata'));
+  assert.ok(syncClientSrc.includes("'ratechange'"));
+  assert.ok(syncClientSrc.includes("'playing'"));
+  assert.ok(syncClientSrc.includes('resolveVideoTiming'));
   assert.equal(syncClientSrc.includes('roots.pop()'), false);
   assert.ok(syncClientSrc.includes('isBufferWindowVideo'));
   assert.ok(syncClientSrc.includes('altTitles'));
@@ -306,6 +311,45 @@ test('Chrome extension hostUtils handles Disney+ titles, S1:E5, MediaSession, an
   assert.equal(
     hostUtils.extractSeasonAndEpisode('Muse Anime - 01', { allowDash: true })?.episode,
     1,
+  );
+
+  // resolvePlaybackTiming: standard video, HLS non-zero PTS offset, UI clock override, rate sanitization
+  assert.deepEqual(
+    hostUtils.resolvePlaybackTiming({
+      videoTime: 125.44,
+      videoDuration: 1440,
+      playbackRate: 1.25,
+    }),
+    { time: 125.4, length: 1440, playbackRate: 1.25 },
+  );
+  assert.deepEqual(
+    hostUtils.resolvePlaybackTiming({
+      videoTime: 3650,
+      videoDuration: 5040,
+      seekStart: 3600,
+      seekEnd: 5040,
+      playbackRate: 1,
+    }),
+    { time: 50, length: 1440, playbackRate: 1 },
+  );
+  assert.deepEqual(
+    hostUtils.resolvePlaybackTiming({
+      videoTime: 15,
+      videoDuration: 120,
+      isBufferWindow: true,
+      uiTiming: { time: 620, length: 1440 },
+      playbackRate: 10,
+    }),
+    { time: 620, length: 1440, playbackRate: 1 },
+  );
+  assert.deepEqual(
+    hostUtils.resolvePlaybackTiming({
+      videoTime: 400,
+      videoDuration: 1440,
+      uiTiming: { time: 600, length: 1440 },
+      playbackRate: 0.1,
+    }),
+    { time: 600, length: 1440, playbackRate: 1 },
   );
 });
 

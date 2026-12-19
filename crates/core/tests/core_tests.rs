@@ -11,10 +11,10 @@ use anilist_vlc_core::config::{
     TitleMappingStore, VlcSettings,
 };
 use anilist_vlc_core::domain::models::{
-    AniListHealth, AnimeReleaseStatus, AuthProfile, ConnectionStatus, DiscordHealth, FuzzyDate,
-    MediaFormat, MediaInfo, MediaListStatus, ParsedTitle, PlaybackState, PlaybackStatus,
-    RateLimitInfo, SaveProgressDates, SavedProgress, ServiceHealth, SyncStatus, UserIdentifier,
-    UserMediaListEntry, VlcHealth, WebHealth,
+    AniListHealth, AnimeReleaseStatus, AuthProfile, ConnectionStatus, DiscordHealth,
+    ExternalPlayersHealth, FuzzyDate, MediaFormat, MediaInfo, MediaListStatus, ParsedTitle,
+    PlaybackState, PlaybackStatus, RateLimitInfo, SaveProgressDates, SavedProgress, ServiceHealth,
+    SyncStatus, UserIdentifier, UserMediaListEntry, VlcHealth, WebHealth,
 };
 use anilist_vlc_core::domain::ports::{
     AnimeClient, AuthCallbackHandler, AuthService, MediaPlayerAdapter, PresenceService,
@@ -1150,10 +1150,14 @@ fn build_presence_and_formatters_work_with_unicode_safely() {
         "https://anilist.co/anime/99"
     );
 
-    // Drift guard check
+    // Drift guard check (threshold tightened to 3s)
     let mut slight_drift = playing.clone();
-    slight_drift.start_timestamp = Some(playing.start_timestamp.unwrap() + 5);
+    slight_drift.start_timestamp = Some(playing.start_timestamp.unwrap() + 2);
     assert!(!has_activity_changed(Some(&playing), &slight_drift));
+
+    let mut small_skip = playing.clone();
+    small_skip.start_timestamp = Some(playing.start_timestamp.unwrap() + 5);
+    assert!(has_activity_changed(Some(&playing), &small_skip));
 
     let mut big_seek = playing.clone();
     big_seek.start_timestamp = Some(playing.start_timestamp.unwrap() + 20);
@@ -1672,6 +1676,7 @@ async fn orchestrator_movie_auto_and_manual_sync_plus_granular_hot_reload() {
         build_presence: Arc::new(BuildPresenceUseCase::new()),
         settings_rx,
         get_health: Arc::new(|| ServiceHealth {
+            players: ExternalPlayersHealth::default(),
             vlc: VlcHealth {
                 status: ConnectionStatus::Online,
                 message: "OK".to_string(),
@@ -2356,6 +2361,7 @@ async fn orchestrator_reresolves_when_alt_titles_arrive_on_same_episode() {
         build_presence: Arc::new(BuildPresenceUseCase::new()),
         settings_rx,
         get_health: Arc::new(|| ServiceHealth {
+            players: ExternalPlayersHealth::default(),
             vlc: VlcHealth {
                 status: ConnectionStatus::Offline,
                 message: "Off".to_string(),
@@ -2598,6 +2604,7 @@ async fn orchestrator_applies_custom_mapping_episode_offset_override_undo_and_pa
         build_presence: Arc::new(BuildPresenceUseCase::new()),
         settings_rx,
         get_health: Arc::new(|| ServiceHealth {
+            players: ExternalPlayersHealth::default(),
             vlc: VlcHealth {
                 status: ConnectionStatus::Online,
                 message: "OK".to_string(),
@@ -2920,6 +2927,7 @@ async fn juubei_chan_override_syncs_episode_key_caches_search_and_handles_null_r
         build_presence: Arc::new(BuildPresenceUseCase::new()),
         settings_rx,
         get_health: Arc::new(|| ServiceHealth {
+            players: ExternalPlayersHealth::default(),
             vlc: VlcHealth {
                 status: ConnectionStatus::Online,
                 message: "OK".to_string(),
@@ -3044,4 +3052,427 @@ async fn juubei_chan_override_syncs_episode_key_caches_search_and_handles_null_r
     assert_eq!(results[0].title, "Jubei-chan: The Ninja Girl");
 
     server.abort();
+}
+
+#[tokio::test]
+async fn external_players_mpc_mpv_desktop_and_priority_work() {
+    use anilist_vlc_core::config::defaults::Defaults;
+    use anilist_vlc_core::infrastructure::players::desktop::{
+        classify_smtc_source, extract_title_from_window,
+    };
+    use anilist_vlc_core::infrastructure::players::mpc::{
+        parse_mpc_variables_html, MpcConfig, MpcPlayerAdapter,
+    };
+    use anilist_vlc_core::infrastructure::players::mpv::query_mpv_stream;
+    use anilist_vlc_core::infrastructure::players::MultiMediaPlayerAdapter;
+    use axum::routing::get;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    // 1. parse_mpc_variables_html handles MPC-HC playing, MPC-BE paused, and HTML entities
+    let hc_html = r#"
+      <html><head><title>MPC-HC WebServer</title></head><body>
+        <p id="file">Frieren - 01 &amp; 02 [1080p].mkv</p>
+        <p id="filepath">D:\Anime\Frieren - 01 &amp; 02 [1080p].mkv</p>
+        <p id="state">2</p>
+        <p id="position">125500</p>
+        <p id="duration">1440000</p>
+      </body></html>
+    "#;
+    let hc_vars = parse_mpc_variables_html(hc_html).unwrap();
+    assert_eq!(hc_vars.file, "Frieren - 01 & 02 [1080p].mkv");
+    assert_eq!(hc_vars.state, PlaybackState::Playing);
+    assert!((hc_vars.position_secs - 125.5).abs() < 0.01);
+    assert!((hc_vars.duration_secs - 1440.0).abs() < 0.01);
+    assert!(!hc_vars.is_mpc_be);
+
+    let be_html = r#"
+      <html><head><title>MPC-BE WebServer</title></head><body>
+        <p id="file"></p>
+        <p id="filepath">C:\Videos\Dungeon Meshi - 05 &#39;Special&#39;.mkv</p>
+        <p id="state">1</p>
+        <p id="position">60000</p>
+        <p id="duration">1420000</p>
+      </body></html>
+    "#;
+    let be_vars = parse_mpc_variables_html(be_html).unwrap();
+    assert_eq!(be_vars.file, "Dungeon Meshi - 05 'Special'.mkv");
+    assert_eq!(be_vars.state, PlaybackState::Paused);
+    assert!(be_vars.is_mpc_be);
+
+    // MpcPlayerAdapter polls mock /variables.html endpoint
+    let app = Router::new().route(
+        "/variables.html",
+        get(move || async move { hc_html.to_string() }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mpc = MpcPlayerAdapter::new(
+        build_http_client().unwrap(),
+        MpcConfig {
+            enabled: true,
+            host: "127.0.0.1".to_string(),
+            port: addr.port(),
+        },
+        5_000,
+    );
+    let mpc_status = mpc.get_playback_status().await.unwrap().unwrap();
+    assert_eq!(mpc_status.source, "mpchc");
+    assert_eq!(mpc_status.raw_title, "Frieren - 01 & 02 [1080p].mkv");
+    assert_eq!(mpc_status.state, PlaybackState::Playing);
+    assert!((mpc_status.length - 1440.0).abs() < 0.01);
+    assert!(mpc.is_connected());
+    server.abort();
+
+    // 2. query_mpv_stream skips async property-change events and handles filename vs media-title
+    let (mut client_stream, server_stream) = tokio::io::duplex(4096);
+    let mpv_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(server_stream);
+        let mut line = String::new();
+        for _ in 0..6 {
+            line.clear();
+            let _ = reader.read_line(&mut line).await.unwrap();
+        }
+        let writer = reader.get_mut();
+        writer
+            .write_all(
+                concat!(
+                    r#"{"event":"property-change","name":"time-pos","data":410.0}"#,
+                    "\n",
+                    r#"{"data":false,"request_id":1,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":"[Sub] Apothecary Diaries - 08.mkv","request_id":2,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":"Ignored Title","request_id":3,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":410.5,"request_id":4,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":1440.0,"request_id":5,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":false,"request_id":6,"error":"success"}"#,
+                    "\n",
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+    });
+    let mpv_snap = query_mpv_stream(&mut client_stream).await.unwrap();
+    mpv_task.await.unwrap();
+    assert_eq!(mpv_snap.title, "[Sub] Apothecary Diaries - 08.mkv");
+    assert_eq!(mpv_snap.state, PlaybackState::Playing);
+    assert!((mpv_snap.position_secs - 410.5).abs() < 0.01);
+    assert!((mpv_snap.duration_secs - 1440.0).abs() < 0.01);
+
+    // HTTP stream filename falls back to media-title; idle-active reports Stopped
+    let (mut client_http, server_http) = tokio::io::duplex(4096);
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(server_http);
+        let mut line = String::new();
+        for _ in 0..6 {
+            line.clear();
+            let _ = reader.read_line(&mut line).await.unwrap();
+        }
+        let writer = reader.get_mut();
+        writer
+            .write_all(
+                concat!(
+                    r#"{"data":false,"request_id":1,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":"https://cdn.example.com/ep03.m3u8","request_id":2,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":"Bocchi the Rock! - 03","request_id":3,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":100.0,"request_id":4,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":1400.0,"request_id":5,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":true,"request_id":6,"error":"success"}"#,
+                    "\n",
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+    });
+    let mpv_http = query_mpv_stream(&mut client_http).await.unwrap();
+    assert_eq!(mpv_http.title, "Bocchi the Rock! - 03");
+    assert_eq!(mpv_http.state, PlaybackState::Paused);
+
+    let (mut client_idle, server_idle) = tokio::io::duplex(4096);
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(server_idle);
+        let mut line = String::new();
+        for _ in 0..6 {
+            line.clear();
+            let _ = reader.read_line(&mut line).await.unwrap();
+        }
+        let writer = reader.get_mut();
+        writer
+            .write_all(
+                concat!(
+                    r#"{"data":true,"request_id":1,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":"","request_id":2,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":"","request_id":3,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":0,"request_id":4,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":0,"request_id":5,"error":"success"}"#,
+                    "\n",
+                    r#"{"data":false,"request_id":6,"error":"success"}"#,
+                    "\n",
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        writer.flush().await.unwrap();
+    });
+    let mpv_idle = query_mpv_stream(&mut client_idle).await.unwrap();
+    assert_eq!(mpv_idle.state, PlaybackState::Stopped);
+
+    // 3. SMTC classification & window title extraction
+    assert_eq!(classify_smtc_source("chrome.exe", true), None);
+    assert_eq!(classify_smtc_source("MSEdge", true), None);
+    assert_eq!(classify_smtc_source("firefox.exe", true), None);
+    assert_eq!(classify_smtc_source("Spotify.exe", false), None);
+    assert_eq!(classify_smtc_source("vlc.exe", true), None);
+    assert_eq!(
+        classify_smtc_source("Microsoft.ZuneVideo_8wekyb3d8bbwe!Microsoft.ZuneVideo", true),
+        Some("movies_tv")
+    );
+    assert_eq!(
+        classify_smtc_source("Microsoft.WindowsMediaPlayer", true),
+        Some("wmp")
+    );
+    assert_eq!(classify_smtc_source("PotPlayerMini64.exe", true), Some("potplayer"));
+    assert_eq!(classify_smtc_source("XBMCFoundation.Kodi", true), Some("kodi"));
+    assert_eq!(classify_smtc_source("com.example.videoplayer", true), Some("desktop"));
+    assert_eq!(classify_smtc_source("com.example.audioplayer", false), None);
+
+    assert_eq!(
+        extract_title_from_window("PotPlayerMini64.exe", "PotPlayer64", "Frieren - 01.mkv - PotPlayer"),
+        Some(("potplayer", "Frieren - 01.mkv".to_string()))
+    );
+    assert_eq!(
+        extract_title_from_window("mpc-hc64.exe", "MediaPlayerClassicW", "Kaguya - 02.mkv - MPC-HC"),
+        Some(("mpchc", "Kaguya - 02.mkv".to_string()))
+    );
+    assert_eq!(
+        extract_title_from_window("mpc-be64.exe", "MediaPlayerClassicW", "Oshi no Ko - 03.mkv - MPC-BE"),
+        Some(("mpcbe", "Oshi no Ko - 03.mkv".to_string()))
+    );
+    assert_eq!(
+        extract_title_from_window("mpv.exe", "mpv", "Odd Taxi - 04.mkv - mpv"),
+        Some(("mpv", "Odd Taxi - 04.mkv".to_string()))
+    );
+    assert_eq!(
+        extract_title_from_window("KMPlayer64.exe", "KMPlayer", "Vinland Saga - 05.mkv - KMPlayer 64X"),
+        Some(("kmplayer", "Vinland Saga - 05.mkv".to_string()))
+    );
+    assert_eq!(
+        extract_title_from_window("GOM.exe", "GomPlayer1.x", "Mob Psycho 100 - 06.mkv - GOM Player"),
+        Some(("gom", "Mob Psycho 100 - 06.mkv".to_string()))
+    );
+    assert_eq!(
+        extract_title_from_window("smplayer.exe", "Qt", "Steins;Gate - 07.mkv - SMPlayer"),
+        Some(("smplayer", "Steins;Gate - 07.mkv".to_string()))
+    );
+    assert_eq!(extract_title_from_window("vlc.exe", "Qt", "Anime - 01.mkv - VLC"), None);
+    assert_eq!(extract_title_from_window("PotPlayerMini64.exe", "PotPlayer64", "PotPlayer"), None);
+    assert_eq!(extract_title_from_window("mpc-hc64.exe", "MediaPlayerClassicW", "Options"), None);
+
+    // 4. MultiMediaPlayerAdapter prioritizes Playing(length>0) > Playing(length==0) > Paused
+    struct StubPlayer(Option<PlaybackStatus>);
+    #[async_trait]
+    impl MediaPlayerAdapter for StubPlayer {
+        async fn get_playback_status(&self) -> AppResult<Option<PlaybackStatus>> {
+            Ok(self.0.clone())
+        }
+        fn get_health_status(&self) -> anilist_vlc_core::domain::models::HealthSnapshot {
+            anilist_vlc_core::domain::models::HealthSnapshot {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+            }
+        }
+    }
+
+    let make_pb = |src: &str, state: PlaybackState, length: f64| PlaybackStatus {
+        source: src.to_string(),
+        raw_title: "Show - 01".to_string(),
+        episode_hint: None,
+        alt_titles: vec![],
+        length,
+        time: 10.0,
+        state,
+    };
+
+    let multi_exact = MultiMediaPlayerAdapter::new(vec![
+        Arc::new(StubPlayer(Some(make_pb("paused", PlaybackState::Paused, 1400.0)))),
+        Arc::new(StubPlayer(Some(make_pb("window", PlaybackState::Playing, 0.0)))),
+        Arc::new(StubPlayer(Some(make_pb("ipc", PlaybackState::Playing, 1400.0)))),
+    ]);
+    assert_eq!(multi_exact.get_playback_status().await.unwrap().unwrap().source, "ipc");
+
+    let multi_fallback = MultiMediaPlayerAdapter::new(vec![
+        Arc::new(StubPlayer(Some(make_pb("paused", PlaybackState::Paused, 1400.0)))),
+        Arc::new(StubPlayer(Some(make_pb("window", PlaybackState::Playing, 0.0)))),
+    ]);
+    assert_eq!(multi_fallback.get_playback_status().await.unwrap().unwrap().source, "window");
+
+    // 5. Legacy config.json without "players" enables all integrations with defaults
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("legacy_players.json");
+    std::fs::write(&cfg_path, r#"{ "vlc": { "port": 8080 } }"#).unwrap();
+    let cfg = ConfigStore::new_at(cfg_path).unwrap().get_settings();
+    assert!(cfg.players.mpc_enabled);
+    assert_eq!(cfg.players.mpc_host, "127.0.0.1");
+    assert_eq!(cfg.players.mpc_port, 13_579);
+    assert!(cfg.players.mpv_enabled);
+    assert_eq!(cfg.players.mpv_ipc_path, Defaults::MPV_IPC_PATH);
+    assert!(cfg.players.desktop_players_enabled);
+}
+
+#[tokio::test]
+async fn smtc_timeline_extrapolation_and_web_interpolation_seek_wakeup_work() {
+    use anilist_vlc_core::infrastructure::players::desktop::compute_smtc_timeline;
+
+    // 1. SMTC timeline projects live playback elapsed time at 1.0x and 1.5x, freezes when paused, clamps to length
+    let unix_epoch_winrt: i64 = 116_444_736_000_000_000;
+    let base_unix_ms: u64 = 1_700_000_000_000;
+    let last_updated = unix_epoch_winrt + (base_unix_ms as i64) * 10_000;
+    let end_ticks = 1440_i64 * 10_000_000;
+    let pos_ticks = 120_i64 * 10_000_000;
+
+    let (len1, live1) = compute_smtc_timeline(
+        0,
+        end_ticks,
+        pos_ticks,
+        last_updated,
+        base_unix_ms + 10_000,
+        true,
+        1.0,
+    );
+    assert!((len1 - 1440.0).abs() < 0.01);
+    assert!((live1 - 130.0).abs() < 0.01);
+
+    let (_, live_fast) = compute_smtc_timeline(
+        0,
+        end_ticks,
+        pos_ticks,
+        last_updated,
+        base_unix_ms + 10_000,
+        true,
+        1.5,
+    );
+    assert!((live_fast - 135.0).abs() < 0.01);
+
+    let (_, paused_pos) = compute_smtc_timeline(
+        0,
+        end_ticks,
+        pos_ticks,
+        last_updated,
+        base_unix_ms + 30_000,
+        false,
+        1.0,
+    );
+    assert!((paused_pos - 120.0).abs() < 0.01);
+
+    let (_, clamped) = compute_smtc_timeline(
+        0,
+        end_ticks,
+        1435_i64 * 10_000_000,
+        last_updated,
+        base_unix_ms + 60_000,
+        true,
+        1.0,
+    );
+    assert!((clamped - 1440.0).abs() < 0.01);
+
+    let (_, missing_ts) =
+        compute_smtc_timeline(0, end_ticks, pos_ticks, 0, base_unix_ms + 60_000, true, 1.0);
+    assert!((missing_ts - 120.0).abs() < 0.01);
+
+    // 2. WebMediaPlayerAdapter interpolates time while playing (respecting playbackRate) and wakes on seek / episode change
+    let wake = Arc::new(Notify::new());
+    let adapter = WebMediaPlayerAdapter::new(0, Some(Arc::clone(&wake)));
+    let port = adapter.start().await.unwrap();
+    let http = build_http_client().unwrap();
+    let sync_url = format!("http://127.0.0.1:{port}/api/sync");
+
+    http.post(&sync_url)
+        .json(&json!({
+            "source": "animepahe",
+            "title": "Nia Liston: The Merciless Maiden",
+            "episode": "11",
+            "length": 1440,
+            "time": 100,
+            "playbackRate": 2.0,
+            "state": "playing"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), wake.notified())
+            .await
+            .is_ok()
+    );
+
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    let interpolated = adapter.get_playback_status().await.unwrap().unwrap();
+    assert!(
+        interpolated.time >= 100.6 && interpolated.time <= 103.5,
+        "expected ~100.9s interpolated time at 2x speed, got {}",
+        interpolated.time
+    );
+
+    // Seek forward >= 2.5s wakes orchestrator immediately
+    http.post(&sync_url)
+        .json(&json!({
+            "source": "animepahe",
+            "title": "Nia Liston: The Merciless Maiden",
+            "episode": "11",
+            "length": 1440,
+            "time": 300,
+            "playbackRate": 2.0,
+            "state": "playing"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), wake.notified())
+            .await
+            .is_ok()
+    );
+
+    // Episode change wakes orchestrator immediately
+    http.post(&sync_url)
+        .json(&json!({
+            "source": "animepahe",
+            "title": "Nia Liston: The Merciless Maiden",
+            "episode": "12",
+            "length": 1440,
+            "time": 300,
+            "playbackRate": 1.0,
+            "state": "playing"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), wake.notified())
+            .await
+            .is_ok()
+    );
+
+    adapter.stop().await;
 }

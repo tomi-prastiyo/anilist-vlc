@@ -498,6 +498,76 @@ export function SettingsView({
       </Card>
 
       <Card
+        title="Other Video Players"
+        subtitle="MPC-HC / MPC-BE, mpv, PotPlayer, Windows Media Player, and more"
+        icon={<MonitorPlay size={18} />}
+      >
+        <div className="stack-sm">
+          <label className="toggle-row">
+            <span>
+              Windows Native Players (PotPlayer, Media Player, Movies &amp; TV,
+              KMPlayer, GOM)
+            </span>
+            <input
+              type="checkbox"
+              checked={form.desktopPlayersEnabled}
+              onChange={(e) =>
+                setField('desktopPlayersEnabled', e.currentTarget.checked)
+              }
+            />
+          </label>
+
+          <label className="toggle-row">
+            <span>MPC-HC / MPC-BE Web Interface</span>
+            <input
+              type="checkbox"
+              checked={form.mpcEnabled}
+              onChange={(e) => setField('mpcEnabled', e.currentTarget.checked)}
+            />
+          </label>
+          {form.mpcEnabled && (
+            <div className="grid-2">
+              <FormField
+                label="MPC Host"
+                value={form.mpcHost}
+                onChange={(v) => setField('mpcHost', v)}
+                placeholder={defaults.mpcHost}
+              />
+              <FormField
+                label="MPC Web UI Port"
+                type="number"
+                min={limits.portMin}
+                max={limits.portMax}
+                value={form.mpcPort}
+                onChange={(v) => setField('mpcPort', v)}
+                error={errors.mpcPort}
+                placeholder={String(defaults.mpcPort)}
+                hint="Enable Web Interface in MPC Options → Player → Web Interface."
+              />
+            </div>
+          )}
+
+          <label className="toggle-row">
+            <span>mpv / mpv.net JSON IPC</span>
+            <input
+              type="checkbox"
+              checked={form.mpvEnabled}
+              onChange={(e) => setField('mpvEnabled', e.currentTarget.checked)}
+            />
+          </label>
+          {form.mpvEnabled && (
+            <FormField
+              label="IPC Pipe / Socket Path"
+              value={form.mpvIpcPath}
+              onChange={(v) => setField('mpvIpcPath', v)}
+              placeholder={defaults.mpvIpcPath}
+              hint="Add input-ipc-server=\\.\pipe\mpvsocket to mpv.conf for exact auto-sync."
+            />
+          )}
+        </div>
+      </Card>
+
+      <Card
         title="Sync & Extension Preferences"
         subtitle="Control auto-sync threshold and local extension port"
         icon={<Globe size={18} />}

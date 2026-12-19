@@ -4,7 +4,7 @@
 (() => {
   if (window.AniListWebSync) return;
 
-  const HEARTBEAT_MS = 5000;
+  const HEARTBEAT_MS = 2000;
 
   function sendMessage(type, data) {
     try {
@@ -111,6 +111,94 @@
     return '';
   }
 
+  function readPlayerUiTiming(root = document) {
+    const hostUtils = globalThis.AniListHostUtils;
+    const parseAria = hostUtils?.parseAriaTimeText;
+    const parseClock = hostUtils?.parseClockToSeconds;
+    const volumeNoiseRe = hostUtils?.VOLUME_NOISE_RE || /volume|mute|audio|bright/i;
+    if (!parseAria || !parseClock) return null;
+
+    for (const el of queryDeepAll('.art-control-time, [role="slider"][aria-valuetext]', root)) {
+      const label = `${el.getAttribute?.('aria-label') || ''} ${el.className?.baseVal || el.className || ''} ${el.getAttribute?.('data-testid') || ''}`;
+      if (volumeNoiseRe.test(label)) continue;
+      const text = el.getAttribute?.('aria-valuetext') || el.textContent || '';
+      const parsed = parseAria(text);
+      if (parsed) return parsed;
+    }
+
+    const pairs = [
+      ['.jw-text-elapsed', '.jw-text-duration'],
+      ['.ytp-time-current', '.ytp-time-duration'],
+      ['.plyr__time--current', '.plyr__time--duration'],
+      ['.vjs-current-time-display', '.vjs-duration-display'],
+      ['.dplayer-ptime', '.dplayer-dtime'],
+    ];
+
+    for (const [elapsedSel, durationSel] of pairs) {
+      const elapsedText = firstDeepText([elapsedSel], root);
+      const durationText = firstDeepText([durationSel], root);
+      if (!elapsedText || !durationText) continue;
+      const elapsed = parseClock(elapsedText);
+      const duration = parseClock(durationText);
+      if (!elapsed || !duration) continue;
+      const total = duration.isRemaining
+        ? elapsed.seconds + duration.seconds
+        : duration.seconds;
+      if (total >= 60 && elapsed.seconds >= 0 && elapsed.seconds <= total + 5) {
+        return { time: elapsed.seconds, length: total };
+      }
+    }
+
+    return null;
+  }
+
+  function resolveVideoTiming(video, root = document) {
+    let seekStart = 0;
+    let seekEnd = 0;
+    try {
+      if (video?.seekable && video.seekable.length > 0) {
+        const s = video.seekable.start(0);
+        const e = video.seekable.end(video.seekable.length - 1);
+        if (Number.isFinite(s) && s > 0) seekStart = s;
+        if (Number.isFinite(e) && e > 0) seekEnd = e;
+      }
+    } catch {
+      // Ignore seekable read errors
+    }
+
+    const rawDuration =
+      video && Number.isFinite(video.duration) && video.duration > 0
+        ? video.duration
+        : 0;
+    const rawTime = Number(video?.currentTime || 0);
+    const playbackRate = Number(video?.playbackRate || 1);
+    const uiTiming = readPlayerUiTiming(root);
+    const resolveFn = globalThis.AniListHostUtils?.resolvePlaybackTiming;
+
+    if (resolveFn) {
+      return resolveFn({
+        videoTime: rawTime,
+        videoDuration: rawDuration,
+        seekStart,
+        seekEnd,
+        isBufferWindow: isBufferWindowVideo(video),
+        uiTiming,
+        playbackRate,
+      });
+    }
+
+    const length = rawDuration > 0 ? Math.floor(rawDuration) : Math.floor(seekEnd);
+    const time = Math.max(0, Math.floor(rawTime));
+    return {
+      time: length > 0 ? Math.min(length, time) : time,
+      length,
+      playbackRate:
+        Number.isFinite(playbackRate) && playbackRate >= 0.25 && playbackRate <= 4.0
+          ? playbackRate
+          : 1,
+    };
+  }
+
   function bindVideoEvents(video, shouldSend, onEvent) {
     if (video.__aniListBound) return;
     video.__aniListBound = true;
@@ -118,8 +206,10 @@
       if (shouldSend()) onEvent(video);
     };
     video.addEventListener('play', handler);
+    video.addEventListener('playing', handler);
     video.addEventListener('pause', handler);
     video.addEventListener('seeked', handler);
+    video.addEventListener('ratechange', handler);
     video.addEventListener('loadedmetadata', handler);
   }
 
@@ -142,18 +232,19 @@
     }
 
     function emitFromVideo(video) {
-      const fallbackLength = getVideoDuration(video);
+      const resolved = resolveVideoTiming(video, document);
+      const fallbackLength = resolved.length || getVideoDuration(video);
       const extracted = extract(video, fallbackLength);
       if (!extracted || !extracted.title) return;
 
       const hasLengthOverride = typeof extracted.length === 'number';
       const hasTimeOverride = typeof extracted.time === 'number';
       const finalLength = hasLengthOverride
-        ? Math.max(0, Math.floor(extracted.length))
+        ? Math.max(0, Math.round(extracted.length * 10) / 10)
         : fallbackLength;
       const finalTime = hasTimeOverride
-        ? Math.max(0, Math.floor(extracted.time))
-        : Math.floor(video.currentTime || 0);
+        ? Math.max(0, Math.round(extracted.time * 10) / 10)
+        : resolved.time;
 
       if (!hasLengthOverride && finalLength <= 0) return;
 
@@ -163,6 +254,7 @@
         episode: extracted.episode || '',
         length: finalLength,
         time: finalTime,
+        playbackRate: resolved.playbackRate,
         state: video.paused ? 'paused' : 'playing',
       };
       if (Array.isArray(extracted.altTitles) && extracted.altTitles.length > 0) {
@@ -221,14 +313,14 @@
     if (window.top === window.self) return;
 
     function emitPlayback(video) {
-      const length = getVideoDuration(video);
-      const time = Math.floor(video.currentTime || 0);
-      if (length <= 0) return;
-      if (video.paused && time === 0 && length < 60) return;
+      const resolved = resolveVideoTiming(video, document);
+      if (resolved.length <= 0) return;
+      if (video.paused && resolved.time === 0 && resolved.length < 60) return;
 
       sendMessage('FRAME_PLAYBACK', {
-        length,
-        time,
+        length: resolved.length,
+        time: resolved.time,
+        playbackRate: resolved.playbackRate,
         state: video.paused ? 'paused' : 'playing',
       });
     }
@@ -249,6 +341,7 @@
     bindVideoEvents,
     queryDeepAll,
     getVideoDuration,
+    resolveVideoTiming,
     isBufferWindowVideo,
     findActiveVideo,
     firstDeepText,

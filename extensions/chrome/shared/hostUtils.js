@@ -419,6 +419,63 @@
     return null;
   }
 
+  function resolvePlaybackTiming({
+    videoTime = 0,
+    videoDuration = 0,
+    seekStart = 0,
+    seekEnd = 0,
+    isBufferWindow = false,
+    uiTiming = null,
+    playbackRate = 1,
+  } = {}) {
+    let time = Number.isFinite(videoTime) && videoTime > 0 ? videoTime : 0;
+    let length =
+      Number.isFinite(videoDuration) && videoDuration > 0 ? videoDuration : 0;
+    const sStart = Number.isFinite(seekStart) && seekStart > 0 ? seekStart : 0;
+    const sEnd = Number.isFinite(seekEnd) && seekEnd > 0 ? seekEnd : 0;
+
+    if (sStart >= 15 && sEnd - sStart >= 60 && time >= sStart - 2) {
+      time = Math.max(0, time - sStart);
+      length = sEnd - sStart;
+    } else if (length <= 0 && sEnd > 0) {
+      length = sEnd;
+    }
+
+    if (
+      uiTiming &&
+      Number.isFinite(uiTiming.length) &&
+      Number.isFinite(uiTiming.time) &&
+      uiTiming.length >= 60 &&
+      uiTiming.time >= 0 &&
+      uiTiming.time <= uiTiming.length + 5
+    ) {
+      const shouldUseUi =
+        length <= 0 ||
+        Boolean(isBufferWindow) ||
+        Math.abs(uiTiming.length - length) > 30 ||
+        Math.abs(uiTiming.time - time) > 15;
+      if (shouldUseUi) {
+        time = uiTiming.time;
+        length = uiTiming.length;
+      }
+    }
+
+    if (length > 0 && time > length) {
+      time = length;
+    }
+
+    const safeRate =
+      Number.isFinite(playbackRate) && playbackRate >= 0.25 && playbackRate <= 4.0
+        ? playbackRate
+        : 1;
+
+    return {
+      time: Math.round(time * 10) / 10,
+      length: Math.round(length * 10) / 10,
+      playbackRate: safeRate,
+    };
+  }
+
   function computeAnchoredTime(anchor, currentVideoTime) {
     if (!anchor || !(anchor.playerLength > 0)) return null;
 
@@ -635,6 +692,7 @@
     extractTitleFromUrl,
     parseClockToSeconds,
     parseAriaTimeText,
+    resolvePlaybackTiming,
     computeAnchoredTime,
     decodeHtmlEntities,
     extractBilibiliSeasonId,

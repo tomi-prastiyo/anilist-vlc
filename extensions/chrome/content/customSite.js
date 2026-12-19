@@ -26,7 +26,7 @@
   const currentHost = normalizeHost(window.location.hostname);
   if (isBuiltInHost(currentHost)) return;
 
-  const HEARTBEAT_MS = 5000;
+  const HEARTBEAT_MS = 2000;
   const MEDIA_SESSION_POLL_MS = 10000;
   const PLAYER_TITLE_SELECTORS = hostUtils?.PLAYER_TITLE_SELECTORS || [
     '.title-field',
@@ -205,8 +205,14 @@
   }
 
   function emitFromDirectVideo(video) {
-    const length = getVideoDuration(video);
-    if (length <= 0) return;
+    const timing = syncClient?.resolveVideoTiming
+      ? syncClient.resolveVideoTiming(video, document)
+      : {
+          length: getVideoDuration(video),
+          time: Math.floor(video.currentTime || 0),
+          playbackRate: Number(video.playbackRate || 1),
+        };
+    if (timing.length <= 0) return;
     const extracted = extractMetadata();
     if (!extracted) return;
 
@@ -214,8 +220,9 @@
       source: sourceSlug,
       title: extracted.title,
       episode: extracted.episode,
-      length,
-      time: Math.floor(video.currentTime || 0),
+      length: timing.length,
+      time: timing.time,
+      playbackRate: timing.playbackRate,
       state: video.paused ? 'paused' : 'playing',
     });
   }

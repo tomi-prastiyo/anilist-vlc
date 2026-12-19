@@ -551,7 +551,7 @@ impl SyncOrchestrator {
             }
         };
 
-        let Some(playback) = playback else {
+        let Some(mut playback) = playback else {
             let had_now_playing = {
                 let mut st = self.tracking.lock().expect("tracking lock poisoned");
                 if st.now_playing.is_some() {
@@ -567,6 +567,7 @@ impl SyncOrchestrator {
             self.emit_if_changed(false);
             return;
         };
+        let polled_at = std::time::Instant::now();
 
         let parsed = self
             .deps
@@ -714,6 +715,16 @@ impl SyncOrchestrator {
                 st.current_resolved = resolved;
                 st.current_episode_offset = next_offset;
                 st.current_is_custom_mapped = next_mapped;
+            }
+        }
+
+        if playback.state == crate::domain::models::PlaybackState::Playing {
+            let resolve_elapsed = polled_at.elapsed().as_secs_f64();
+            if resolve_elapsed > 0.0 {
+                playback.time += resolve_elapsed;
+                if playback.length > 0.0 {
+                    playback.time = playback.time.min(playback.length);
+                }
             }
         }
 

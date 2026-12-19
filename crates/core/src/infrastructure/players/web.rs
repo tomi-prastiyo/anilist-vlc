@@ -38,6 +38,8 @@ struct WebSyncPayload {
     alt_titles: Option<Vec<String>>,
     length: Option<Value>,
     time: Option<Value>,
+    #[serde(default, alias = "playback_rate")]
+    playback_rate: Option<Value>,
     state: Option<String>,
 }
 
@@ -48,6 +50,7 @@ struct WebPlaybackState {
     alt_titles: Vec<String>,
     length: f64,
     time: f64,
+    playback_rate: f64,
     state: PlaybackState,
     last_ping_ms: u64,
 }
@@ -61,6 +64,7 @@ impl Default for WebPlaybackState {
             alt_titles: Vec::new(),
             length: 0.0,
             time: 0.0,
+            playback_rate: 1.0,
             state: PlaybackState::Stopped,
             last_ping_ms: 0,
         }
@@ -259,13 +263,23 @@ impl MediaPlayerAdapter for WebMediaPlayerAdapter {
             return Ok(None);
         }
 
+        let mut time = playback.time;
+        if playback.state == PlaybackState::Playing {
+            let elapsed_secs =
+                (now_epoch_ms().saturating_sub(playback.last_ping_ms) as f64) / 1000.0;
+            time += elapsed_secs * playback.playback_rate;
+        }
+        if playback.length > 0.0 {
+            time = time.min(playback.length);
+        }
+
         Ok(Some(PlaybackStatus {
             source: playback.source.clone(),
             raw_title: playback.title.clone(),
             episode_hint: (!playback.episode.is_empty()).then(|| playback.episode.clone()),
             alt_titles: playback.alt_titles.clone(),
             length: playback.length,
-            time: playback.time,
+            time: sanitize_seconds(time),
             state: playback.state,
         }))
     }
@@ -341,24 +355,44 @@ async fn handle_sync(
         _ => String::new(),
     };
     let length = parse_number_value(payload.length.as_ref());
-    let time = parse_number_value(payload.time.as_ref());
+    let mut time = parse_number_value(payload.time.as_ref());
+    if length > 0.0 {
+        time = time.min(length);
+    }
+    let playback_rate = parse_playback_rate(payload.playback_rate.as_ref());
     let state = match payload.state.as_deref() {
         Some("playing") => PlaybackState::Playing,
         Some("paused") => PlaybackState::Paused,
         _ => PlaybackState::Stopped,
     };
 
+    let now_ms = now_epoch_ms();
     let state_changed = {
         let mut pb = shared.playback.write().expect("web playback lock poisoned");
-        let changed = pb.state != state || pb.title != title || pb.alt_titles != alt_titles;
+        let mut expected_time = pb.time;
+        if pb.state == PlaybackState::Playing && pb.last_ping_ms > 0 {
+            let elapsed_secs = (now_ms.saturating_sub(pb.last_ping_ms) as f64) / 1000.0;
+            expected_time += elapsed_secs * pb.playback_rate;
+            if pb.length > 0.0 {
+                expected_time = expected_time.min(pb.length);
+            }
+        }
+        let changed = pb.state != state
+            || pb.title != title
+            || pb.episode != episode
+            || pb.alt_titles != alt_titles
+            || (pb.length - length).abs() >= 2.0
+            || (pb.playback_rate - playback_rate).abs() >= 0.05
+            || (time - expected_time).abs() >= 2.5;
         pb.source = source;
         pb.title = title;
         pb.episode = episode;
         pb.alt_titles = alt_titles;
         pb.length = length;
         pb.time = time;
+        pb.playback_rate = playback_rate;
         pb.state = state;
-        pb.last_ping_ms = now_epoch_ms();
+        pb.last_ping_ms = now_ms;
         changed
     };
 
@@ -595,4 +629,17 @@ fn parse_number_value(val: Option<&Value>) -> f64 {
         _ => 0.0,
     };
     sanitize_seconds(num)
+}
+
+fn parse_playback_rate(val: Option<&Value>) -> f64 {
+    let raw = match val {
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(1.0),
+        Some(Value::String(s)) => s.trim().parse::<f64>().unwrap_or(1.0),
+        _ => 1.0,
+    };
+    if raw.is_finite() && (0.25..=4.0).contains(&raw) {
+        raw
+    } else {
+        1.0
+    }
 }
