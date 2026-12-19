@@ -75,8 +75,8 @@ export const DEFAULT_HIYORI_BACKDROP: HiyoriBackdropId = 'ln-stand';
 export const DEFAULT_HIYORI_VISUAL_PREFS: HiyoriVisualPrefs = {
   themeMode: 'light',
   backdropId: DEFAULT_HIYORI_BACKDROP,
-  backdropOpacity: 0.34,
-  sakuraPetalsEnabled: true,
+  backdropOpacity: 0.22,
+  sakuraPetalsEnabled: false,
   customBackdropDataUrl: null,
 };
 

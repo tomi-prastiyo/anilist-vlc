@@ -1,8 +1,14 @@
 import { useEffect, useState, type CSSProperties } from 'react';
-import { BookOpen, LayoutDashboard, LogOut, Settings } from 'lucide-react';
+import {
+  BookOpen,
+  LayoutDashboard,
+  LogOut,
+  Moon,
+  Settings,
+  Sun,
+} from 'lucide-react';
 import {
   getHiyoriBackdrop,
-  HIYORI_ASSETS,
   loadHiyoriVisualPrefs,
   resolveEffectiveTheme,
   saveHiyoriVisualPrefs,
@@ -32,6 +38,9 @@ export function App() {
   const [visualPrefs, setVisualPrefs] = useState<HiyoriVisualPrefs>(() =>
     loadHiyoriVisualPrefs(),
   );
+  const [effectiveTheme, setEffectiveTheme] = useState<'light' | 'dark'>(() =>
+    resolveEffectiveTheme(loadHiyoriVisualPrefs().themeMode),
+  );
 
   const activePreset = getHiyoriBackdrop(visualPrefs.backdropId);
   const useCustomBackdrop =
@@ -52,9 +61,9 @@ export function App() {
 
   useEffect(() => {
     const applyTheme = () => {
-      document.documentElement.dataset.theme = resolveEffectiveTheme(
-        visualPrefs.themeMode,
-      );
+      const next = resolveEffectiveTheme(visualPrefs.themeMode);
+      document.documentElement.dataset.theme = next;
+      setEffectiveTheme(next);
     };
     applyTheme();
     if (visualPrefs.themeMode !== 'system') return;
@@ -62,6 +71,12 @@ export function App() {
     mq.addEventListener('change', applyTheme);
     return () => mq.removeEventListener('change', applyTheme);
   }, [visualPrefs.themeMode]);
+
+  const handleToggleQuickTheme = () => {
+    handleUpdateVisualPrefs({
+      themeMode: effectiveTheme === 'dark' ? 'light' : 'dark',
+    });
+  };
 
   useEffect(() => {
     if (!isDesktopRuntime() || view === 'settings') return;
@@ -132,36 +147,12 @@ export function App() {
       </div>
 
       <div className="app-shell">
-        <header className="app-header">
-          <div className="brand-title">
-            <span className="brand-mark">
-              <img
-                src={HIYORI_ASSETS.sakura}
-                alt="Hiyori Shiina"
-                className="brand-avatar"
-              />
-            </span>
-            <span>{metadata.appName}</span>
-            <span className="theme-tag">Hiyori Edition</span>
-          </div>
-
-        <div className="header-controls">
-          {profile && (
-            <div className="user-pill">
-              {profile.avatarUrl && (
-                <img
-                  src={profile.avatarUrl}
-                  alt={profile.username}
-                  className="user-pill-avatar"
-                />
-              )}
-              <span>{profile.username}</span>
-            </div>
-          )}
-
-          <nav className="nav-tabs" aria-label="Primary navigation">
+        <nav className="workspace-nav" aria-label="Workspace navigation">
+          <div className="nav-tabs" role="tablist">
             <button
               type="button"
+              role="tab"
+              aria-selected={effectiveView === 'dashboard'}
               className={`nav-tab ${effectiveView === 'dashboard' ? 'active' : ''}`}
               onClick={() => {
                 setSkippedLogin(true);
@@ -173,6 +164,8 @@ export function App() {
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={effectiveView === 'library'}
               className={`nav-tab ${effectiveView === 'library' ? 'active' : ''}`}
               onClick={() => setView('library')}
             >
@@ -181,25 +174,63 @@ export function App() {
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={effectiveView === 'settings'}
               className={`nav-tab ${effectiveView === 'settings' ? 'active' : ''}`}
               onClick={() => setView('settings')}
             >
               <Settings size={15} />
               Settings
             </button>
-          </nav>
+          </div>
 
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={<LogOut size={15} />}
-            onClick={() => desktopClient.quitApp()}
-            title="Quit Application"
-          >
-            Quit
-          </Button>
-        </div>
-      </header>
+          <div className="header-controls">
+            {profile && (
+              <div className="user-pill">
+                {profile.avatarUrl && (
+                  <img
+                    src={profile.avatarUrl}
+                    alt={profile.username}
+                    className="user-pill-avatar"
+                  />
+                )}
+                <span>{profile.username}</span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="icon-toggle-btn"
+              onClick={handleToggleQuickTheme}
+              title={
+                effectiveTheme === 'dark'
+                  ? 'Switch to Light Mode'
+                  : 'Switch to Dark Mode'
+              }
+              aria-label={
+                effectiveTheme === 'dark'
+                  ? 'Switch to Light Mode'
+                  : 'Switch to Dark Mode'
+              }
+            >
+              {effectiveTheme === 'dark' ? (
+                <Sun size={15} />
+              ) : (
+                <Moon size={15} />
+              )}
+            </button>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<LogOut size={14} />}
+              onClick={() => desktopClient.quitApp()}
+              title="Quit Application"
+            >
+              Quit
+            </Button>
+          </div>
+        </nav>
 
       <main className="app-main">
         {bridgeMissing && (

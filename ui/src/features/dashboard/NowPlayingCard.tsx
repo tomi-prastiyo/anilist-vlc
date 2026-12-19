@@ -101,7 +101,7 @@ export function NowPlayingCard({
   const offset = nowPlaying.episodeOffset ?? 0;
 
   return (
-    <div className="now-playing-card-wrap">
+    <div className="now-playing-card-wrap now-playing-card-wrap--active">
       {nowPlaying.media?.coverImage && (
         <img
           src={nowPlaying.media.coverImage}
@@ -193,7 +193,7 @@ export function NowPlayingCard({
                   icon={<Search size={13} />}
                   onClick={onOpenOverride}
                 >
-                  Wrong Anime?
+                  Fix Match
                 </Button>
                 {nowPlaying.media?.siteUrl && (
                   <Button

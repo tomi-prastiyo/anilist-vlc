@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 interface ModalProps {
@@ -31,7 +32,7 @@ export function Modal({
 
   if (!open) return null;
 
-  return (
+  const content = (
     <div
       className="ui-modal-backdrop"
       role="presentation"
@@ -49,7 +50,7 @@ export function Modal({
         style={{ maxWidth }}
       >
         <div className="ui-modal-header">
-          <div>
+          <div className="ui-modal-header-copy">
             <h3 className="ui-card-title">{title}</h3>
             {subtitle && <p className="ui-card-subtitle">{subtitle}</p>}
           </div>
@@ -66,4 +67,8 @@ export function Modal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(content, document.body)
+    : content;
 }

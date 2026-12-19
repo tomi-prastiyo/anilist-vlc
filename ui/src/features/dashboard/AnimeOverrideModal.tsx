@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Film, Search } from 'lucide-react';
 import { desktopClient, isDesktopRuntime } from '../../services/desktopClient';
 import type { AppSnapshot, MediaInfo, NowPlayingState } from '../../shared';
@@ -13,6 +13,13 @@ interface AnimeOverrideModalProps {
   onApplied: (snapshot: AppSnapshot, summary: string) => void;
 }
 
+interface OverrideSession {
+  parsedTitle: string;
+  rawTitle: string;
+  initialMedia: MediaInfo | null;
+  rawEpisode: number | null;
+}
+
 const OFFSET_PRESETS = [0, -12, -24, 12];
 
 export function AnimeOverrideModal({
@@ -21,6 +28,7 @@ export function AnimeOverrideModal({
   onClose,
   onApplied,
 }: AnimeOverrideModalProps) {
+  const [session, setSession] = useState<OverrideSession | null>(null);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<MediaInfo[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -30,56 +38,94 @@ export function AnimeOverrideModal({
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const latestNowPlayingRef = useRef<NowPlayingState | null>(nowPlaying);
+  const searchSeqRef = useRef(0);
+
+  useEffect(() => {
+    latestNowPlayingRef.current = nowPlaying;
+  }, [nowPlaying]);
+
   const runSearch = useCallback(async (searchText: string) => {
+    const seq = ++searchSeqRef.current;
     const trimmed = searchText.trim();
     if (!trimmed || !isDesktopRuntime()) {
       setResults([]);
+      setSearching(false);
       return;
     }
     setSearching(true);
     setError(null);
     try {
       const items = await desktopClient.searchAniListMedia(trimmed);
+      if (seq !== searchSeqRef.current) return;
       setResults(items);
     } catch (err) {
+      if (seq !== searchSeqRef.current) return;
       setError(
         err instanceof Error ? err.message : 'Failed to search AniList.',
       );
     } finally {
-      setSearching(false);
+      if (seq === searchSeqRef.current) {
+        setSearching(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (!open || !nowPlaying) return;
-    const initialQuery = nowPlaying.parsedTitle || nowPlaying.rawTitle;
+    if (!open) {
+      searchSeqRef.current += 1;
+      setSession(null);
+      setSearching(false);
+      setApplying(false);
+      setError(null);
+      return;
+    }
+    const np = latestNowPlayingRef.current;
+    if (!np) return;
+    const initialQuery = np.parsedTitle || np.rawTitle;
+    const rawEpisode =
+      np.episode !== null ? np.episode - (np.episodeOffset ?? 0) : null;
+    setSession({
+      parsedTitle: np.parsedTitle,
+      rawTitle: np.rawTitle,
+      initialMedia: np.media ?? null,
+      rawEpisode,
+    });
     setQuery(initialQuery);
-    setSelectedId(nowPlaying.media?.id ?? null);
-    setOffsetText(String(nowPlaying.episodeOffset ?? 0));
+    setResults([]);
+    setSelectedId(np.media?.id ?? null);
+    setOffsetText(String(np.episodeOffset ?? 0));
     setRememberMapping(true);
     setError(null);
     void runSearch(initialQuery);
-  }, [open, nowPlaying, runSearch]);
+  }, [open, runSearch]);
 
-  if (!nowPlaying) return null;
+  if (!open || !session) return null;
+
+  const playbackStopped = nowPlaying === null;
+  const activeTitle = session.parsedTitle || session.rawTitle;
 
   const parsedOffset = Number(offsetText);
   const validOffset = Number.isInteger(parsedOffset)
     ? Math.max(-2000, Math.min(2000, parsedOffset))
     : 0;
   const rawEpisode =
+    nowPlaying &&
+    nowPlaying.parsedTitle === session.parsedTitle &&
     nowPlaying.episode !== null
       ? nowPlaying.episode - (nowPlaying.episodeOffset ?? 0)
-      : null;
+      : session.rawEpisode;
   const previewEpisode = rawEpisode !== null ? rawEpisode + validOffset : null;
   const previewInvalid = previewEpisode !== null && previewEpisode < 1;
 
   const selectedMedia =
     results.find((m) => m.id === selectedId) ??
-    (nowPlaying.media?.id === selectedId ? nowPlaying.media : undefined);
+    (session.initialMedia?.id === selectedId
+      ? session.initialMedia
+      : undefined);
 
   const handleApply = async () => {
-    if (selectedId === null || !isDesktopRuntime()) return;
+    if (selectedId === null || playbackStopped || !isDesktopRuntime()) return;
     setApplying(true);
     setError(null);
     try {
@@ -92,7 +138,7 @@ export function AnimeOverrideModal({
       onApplied(
         snapshot,
         rememberMapping
-          ? `Mapped "${nowPlaying.parsedTitle}" to ${label}${validOffset ? ` (offset ${validOffset > 0 ? `+${validOffset}` : validOffset})` : ''}.`
+          ? `Mapped "${activeTitle}" to ${label}${validOffset ? ` (offset ${validOffset > 0 ? `+${validOffset}` : validOffset})` : ''}.`
           : `Updated active match to ${label} for this episode.`,
       );
       onClose();
@@ -110,10 +156,16 @@ export function AnimeOverrideModal({
       open={open}
       onClose={onClose}
       title="Fix Anime Match"
-      subtitle={`Detected: ${nowPlaying.parsedTitle || nowPlaying.rawTitle}`}
+      subtitle={`Detected: ${activeTitle}`}
       maxWidth={560}
     >
       <div className="stack-sm">
+        {playbackStopped && (
+          <AlertBanner
+            tone="warning"
+            message="Playback stopped. Resume playing to apply this match."
+          />
+        )}
         {error && <AlertBanner tone="error" message={error} />}
 
         <form
@@ -250,7 +302,7 @@ export function AnimeOverrideModal({
           <Button
             variant="primary"
             size="sm"
-            disabled={selectedId === null || previewInvalid}
+            disabled={selectedId === null || previewInvalid || playbackStopped}
             loading={applying}
             icon={<Check size={14} />}
             onClick={handleApply}

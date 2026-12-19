@@ -106,7 +106,6 @@ export function LoginView({
           </span>
         </div>
         <div className="login-showcase-copy">
-          <span className="theme-tag">Hiyori Shiina Edition</span>
           <h2>Connect Your AniList Account</h2>
           <p>
             Sign in with one click to automatically sync episodes from VLC and

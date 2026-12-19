@@ -49,6 +49,7 @@ type SavedCall = (i64, u32, Option<MediaListStatus>, Option<SaveProgressDates>);
 struct FakeCalls {
     list: AtomicUsize,
     search: AtomicUsize,
+    by_id: AtomicUsize,
     batch_search: AtomicUsize,
     translate: AtomicUsize,
     saved: Mutex<Vec<SavedCall>>,
@@ -102,6 +103,7 @@ impl AnimeClient for FakeAniListClient {
     }
 
     async fn get_media_by_id(&self, media_id: i64) -> AppResult<Option<MediaInfo>> {
+        self.calls.by_id.fetch_add(1, Ordering::SeqCst);
         if let Some(entry) = (self.list_fn)().into_iter().find(|e| e.media_id == media_id) {
             return Ok(Some(entry.media));
         }
@@ -2797,6 +2799,249 @@ async fn library_query_parses_next_airing_score_format_and_updates_entry() {
     assert_eq!(updated.progress, 5);
     assert_eq!(updated.score_raw, Some(90));
     assert_eq!(captured_vars.lock().unwrap()[1]["scoreRaw"], json!(90));
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn juubei_chan_override_syncs_episode_key_caches_search_and_handles_null_romaji() {
+    // 1. Parser handles hyphenated title with colon and dash episode separator
+    let parser = AnimeTitleParser::new();
+    let parsed = parser.parse_title("Juubei-chan: Lovely Gantai no Himitsu - 01.mkv", None);
+    assert_eq!(parsed.title, "Juubei-chan: Lovely Gantai no Himitsu");
+    assert_eq!(parsed.episode, Some(1));
+
+    // 2. Search cache deduplicates repeated identical queries (case-insensitive)
+    let mut juubei = make_media(635, "Juubei-chan: Lovely Gantai no Himitsu");
+    juubei.english_title = Some("Jubei-chan: The Ninja Girl".to_string());
+    juubei.format = Some(MediaFormat::Tv);
+    juubei.episodes = Some(13);
+    let juubei_for_search = juubei.clone();
+    let client = Arc::new(FakeAniListClient::new(Vec::new, move |query| {
+        if query.contains("Juubei") || query == "id:635" {
+            vec![juubei_for_search.clone()]
+        } else {
+            vec![]
+        }
+    }));
+    let calls = Arc::clone(&client.calls);
+    let resolver = Arc::new(MediaResolverService::new(
+        client.clone(),
+        FakeTranslator::identity(),
+    ));
+
+    let first_search = resolver
+        .search_media("Juubei-chan: Lovely Gantai no Himitsu")
+        .await
+        .unwrap();
+    let second_search = resolver
+        .search_media("  juubei-chan: lovely gantai no himitsu  ")
+        .await
+        .unwrap();
+    assert_eq!(first_search.len(), 1);
+    assert_eq!(second_search, first_search);
+    assert_eq!(calls.search.load(Ordering::SeqCst), 1);
+
+    // 3. override_current_media syncs current_episode_key so next tick does not re-resolve or flicker status
+    struct JuubeiPlayer;
+    #[async_trait]
+    impl MediaPlayerAdapter for JuubeiPlayer {
+        async fn get_playback_status(&self) -> AppResult<Option<PlaybackStatus>> {
+            Ok(Some(PlaybackStatus {
+                source: "vlc".to_string(),
+                raw_title: "Juubei-chan: Lovely Gantai no Himitsu - 01.mkv".to_string(),
+                episode_hint: None,
+                alt_titles: vec![],
+                length: 1440.0,
+                time: 120.0,
+                state: PlaybackState::Playing,
+            }))
+        }
+        fn get_health_status(&self) -> anilist_vlc_core::domain::models::HealthSnapshot {
+            anilist_vlc_core::domain::models::HealthSnapshot {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+            }
+        }
+    }
+
+    struct NoopPresence;
+    #[async_trait]
+    impl PresenceService for NoopPresence {
+        async fn connect(&self) -> AppResult<()> {
+            Ok(())
+        }
+        async fn disconnect(&self) -> AppResult<()> {
+            Ok(())
+        }
+        async fn set_activity(&self, _activity: DiscordActivity) -> AppResult<()> {
+            Ok(())
+        }
+        async fn clear_activity(&self) -> AppResult<()> {
+            Ok(())
+        }
+        fn get_health_status(&self) -> DiscordHealth {
+            DiscordHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                username: None,
+                enabled: false,
+            }
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let cfg_store = ConfigStore::new_at(tmp.path().join("cfg.json")).unwrap();
+    let settings = cfg_store
+        .update_settings(AppSettingsPatch {
+            anilist: Some(AniListSettingsPatch {
+                access_token: Some("tok".to_string()),
+                user_id: Some(Some(1)),
+                username: Some("tester".to_string()),
+                ..Default::default()
+            }),
+            sync: Some(SyncPreferencesPatch {
+                poll_interval_ms: Some(60_000),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let (_settings_tx, settings_rx) = watch::channel(settings);
+    let mapping_store = Arc::new(TitleMappingStore::new_at(tmp.path().join("mappings.json")));
+    let sync_progress = Arc::new(SyncProgressUseCase::new(client, Arc::clone(&resolver)));
+
+    let orchestrator = SyncOrchestrator::new(OrchestratorDeps {
+        media_player: Arc::new(JuubeiPlayer),
+        presence_service: Arc::new(NoopPresence),
+        title_parser: Arc::new(AnimeTitleParser::new()),
+        media_resolver: Arc::clone(&resolver),
+        sync_progress,
+        build_presence: Arc::new(BuildPresenceUseCase::new()),
+        settings_rx,
+        get_health: Arc::new(|| ServiceHealth {
+            vlc: VlcHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                host: "127.0.0.1".to_string(),
+                port: 8080,
+            },
+            web: WebHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                port: 47392,
+                active_source: None,
+            },
+            discord: DiscordHealth {
+                status: ConnectionStatus::Offline,
+                message: "Off".to_string(),
+                username: None,
+                enabled: false,
+            },
+            anilist: AniListHealth {
+                status: ConnectionStatus::Online,
+                authenticated: true,
+                profile: Some(AuthProfile {
+                    user_id: 1,
+                    username: "tester".to_string(),
+                    avatar_url: None,
+                }),
+            },
+        }),
+        get_rate_limit: Arc::new(|| RateLimitInfo {
+            remaining: 90,
+            limit: 90,
+            reset_at: 0,
+            is_warning: false,
+            is_critical: false,
+        }),
+        wake_notify: Arc::new(Notify::new()),
+        on_snapshot_change: None,
+        max_sync_history: 20,
+        mapping_store: Some(Arc::clone(&mapping_store)),
+        history_store: None,
+    });
+
+    orchestrator.tick().await;
+    let overridden = orchestrator
+        .override_current_media(635, 0, true)
+        .await
+        .unwrap();
+    let overridden_np = overridden.now_playing.unwrap();
+    assert_eq!(overridden_np.media.as_ref().map(|m| m.id), Some(635));
+    assert_eq!(
+        overridden_np.sync_message.as_deref(),
+        Some("Match updated — ready to sync")
+    );
+    assert!(overridden_np.is_custom_mapped);
+
+    // Clear caches so any redundant re-resolution on next tick would hit FakeAniListClient
+    resolver.clear_caches();
+    let list_before = calls.list.load(Ordering::SeqCst);
+    let by_id_before = calls.by_id.load(Ordering::SeqCst);
+    let search_before = calls.search.load(Ordering::SeqCst);
+
+    orchestrator.tick().await;
+    let after_tick_np = orchestrator.get_snapshot().now_playing.unwrap();
+    assert_eq!(calls.list.load(Ordering::SeqCst), list_before);
+    assert_eq!(calls.by_id.load(Ordering::SeqCst), by_id_before);
+    assert_eq!(calls.search.load(Ordering::SeqCst), search_before);
+    assert_eq!(after_tick_np.sync_status, SyncStatus::Pending);
+    assert_eq!(
+        after_tick_np.sync_message.as_deref(),
+        Some("Match updated — ready to sync")
+    );
+
+    // 4. AniListClient handles null title.romaji gracefully by falling back to title.english
+    let app = Router::new().route(
+        "/graphql",
+        post(|| async {
+            Json(json!({
+                "data": {
+                    "Page": {
+                        "media": [{
+                            "id": 635,
+                            "title": {
+                                "romaji": null,
+                                "english": "Jubei-chan: The Ninja Girl",
+                                "native": "十兵衛ちゃん"
+                            },
+                            "synonyms": [],
+                            "coverImage": { "large": null },
+                            "episodes": 13,
+                            "duration": 24,
+                            "format": "TV",
+                            "genres": ["Action"],
+                            "averageScore": 72,
+                            "status": "FINISHED",
+                            "season": "SPRING",
+                            "startDate": { "year": 1999 },
+                            "nextAiringEpisode": null
+                        }]
+                    }
+                }
+            }))
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let http_client = AniListClient::with_endpoint(
+        build_http_client().unwrap(),
+        format!("http://{addr}/graphql"),
+        String::new(),
+        Arc::new(RateLimitManager::new()),
+    );
+    let results = http_client
+        .search_anime("Juubei-chan: Lovely Gantai no Himitsu")
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].title, "Jubei-chan: The Ninja Girl");
 
     server.abort();
 }

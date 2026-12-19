@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Globe,
@@ -66,6 +66,8 @@ export function DashboardView({
   const [ratingModalOpen, setRatingModalOpen] = useState(false);
   const [scoreFormat, setScoreFormat] = useState<ScoreFormat>('POINT_10');
   const seenLatestHistoryId = useRef<string | null | undefined>(undefined);
+  const handleCloseOverride = useCallback(() => setOverrideOpen(false), []);
+  const handleCloseRating = useCallback(() => setRatingModalOpen(false), []);
   const [feedback, setFeedback] = useState<{
     tone: 'success' | 'error' | 'info';
     message: string;
@@ -267,7 +269,7 @@ export function DashboardView({
         mediaId={ratingPrompt?.mediaId ?? null}
         title={ratingPrompt?.title ?? ''}
         scoreFormat={scoreFormat}
-        onClose={() => setRatingModalOpen(false)}
+        onClose={handleCloseRating}
         onSaved={(updated) => {
           setRatingPrompt(null);
           setFeedback({
@@ -292,40 +294,41 @@ export function DashboardView({
       <AnimeOverrideModal
         open={overrideOpen}
         nowPlaying={nowPlaying}
-        onClose={() => setOverrideOpen(false)}
+        onClose={handleCloseOverride}
         onApplied={(_nextSnap, summary) => {
           void onSnapshotRefresh();
           setFeedback({ tone: 'success', message: summary });
         }}
       />
 
-      <Card
-        title="Integrations"
-        subtitle="Live health of connected players and services"
-        icon={<Activity size={18} />}
-        action={
-          <div className="row-actions">
-            <Button
-              variant={autoSyncPaused ? 'primary' : 'secondary'}
-              size="sm"
-              loading={togglingPause}
-              icon={autoSyncPaused ? <Play size={14} /> : <Pause size={14} />}
-              onClick={() => void handleToggleAutoSync(autoSyncPaused)}
-            >
-              {autoSyncPaused ? 'Resume Auto-Sync' : 'Pause Auto-Sync'}
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              loading={reconnecting}
-              icon={<RefreshCw size={14} />}
-              onClick={handleReconnect}
-            >
-              Reconnect
-            </Button>
-          </div>
-        }
-      >
+      <div className="dashboard-columns">
+        <Card
+          title="Integrations"
+          subtitle="Live health of connected players and services"
+          icon={<Activity size={18} />}
+          action={
+            <div className="row-actions">
+              <Button
+                variant={autoSyncPaused ? 'primary' : 'secondary'}
+                size="sm"
+                loading={togglingPause}
+                icon={autoSyncPaused ? <Play size={14} /> : <Pause size={14} />}
+                onClick={() => void handleToggleAutoSync(autoSyncPaused)}
+              >
+                {autoSyncPaused ? 'Resume Auto-Sync' : 'Pause Auto-Sync'}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={reconnecting}
+                icon={<RefreshCw size={14} />}
+                onClick={handleReconnect}
+              >
+                Reconnect
+              </Button>
+            </div>
+          }
+        >
         <div className="stack-sm">
           <ServiceStatusCard
             title="VLC Media Player"
@@ -409,64 +412,69 @@ export function DashboardView({
         </div>
       </Card>
 
-      {syncHistory.length > 0 && (
         <Card
           title="Recent Sync Activity"
           subtitle="Saved locally across restarts"
           icon={<History size={18} />}
         >
-          <div className="stack-sm">
-            {syncHistory.slice(0, 8).map((item) => (
-              <div
-                key={item.id}
-                className={`history-row ${item.undone ? 'history-row--undone' : ''}`}
-              >
-                <div className="history-row-left">
-                  {item.coverImage && (
-                    <img
-                      src={item.coverImage}
-                      alt=""
-                      className="history-row-thumb"
-                    />
-                  )}
-                  <div className="history-row-copy">
-                    <span className="history-row-title">
-                      {item.title} — Ep {item.episode}
-                    </span>
-                    <span className="history-row-meta">
-                      {item.status} ·{' '}
-                      {formatSourceLabel(item.source, metadata.sourceLabels) ||
-                        item.source}{' '}
-                      ·{' '}
-                      {new Date(item.syncedAt).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </span>
+          {syncHistory.length === 0 ? (
+            <p className="empty-state-note">
+              Episodes you finish watching will appear here.
+            </p>
+          ) : (
+            <div className="stack-sm">
+              {syncHistory.slice(0, 8).map((item) => (
+                <div
+                  key={item.id}
+                  className={`history-row ${item.undone ? 'history-row--undone' : ''}`}
+                >
+                  <div className="history-row-left">
+                    {item.coverImage && (
+                      <img
+                        src={item.coverImage}
+                        alt=""
+                        className="history-row-thumb"
+                      />
+                    )}
+                    <div className="history-row-copy">
+                      <span className="history-row-title">
+                        {item.title} — Ep {item.episode}
+                      </span>
+                      <span className="history-row-meta">
+                        {item.status} ·{' '}
+                        {formatSourceLabel(item.source, metadata.sourceLabels) ||
+                          item.source}{' '}
+                        ·{' '}
+                        {new Date(item.syncedAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="row-actions">
+                    {item.undone ? (
+                      <span className="meta-chip">Undone</span>
+                    ) : (
+                      health.anilist.authenticated && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          loading={undoingId === item.id}
+                          icon={<RotateCcw size={13} />}
+                          onClick={() => void handleUndo(item.id)}
+                        >
+                          Undo
+                        </Button>
+                      )
+                    )}
                   </div>
                 </div>
-                <div className="row-actions">
-                  {item.undone ? (
-                    <span className="meta-chip">Undone</span>
-                  ) : (
-                    health.anilist.authenticated && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        loading={undoingId === item.id}
-                        icon={<RotateCcw size={13} />}
-                        onClick={() => void handleUndo(item.id)}
-                      >
-                        Undo
-                      </Button>
-                    )
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </Card>
-      )}
+      </div>
     </div>
   );
 }

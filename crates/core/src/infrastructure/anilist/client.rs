@@ -34,7 +34,7 @@ const MEDIA_FIELDS: &str = "
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawTitle {
-    romaji: String,
+    romaji: Option<String>,
     english: Option<String>,
     native: Option<String>,
 }
@@ -185,9 +185,16 @@ fn normalize_score_raw(raw: Option<f64>) -> Option<u32> {
 
 fn map_media(raw: RawMedia) -> MediaInfo {
     let id = raw.id;
+    let title = raw
+        .title
+        .romaji
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| raw.title.english.clone().filter(|s| !s.trim().is_empty()))
+        .or_else(|| raw.title.native.clone().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| format!("AniList #{id}"));
     MediaInfo {
         id,
-        title: raw.title.romaji,
+        title,
         english_title: raw.title.english,
         native_title: raw.title.native,
         synonyms: raw.synonyms,

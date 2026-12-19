@@ -253,13 +253,14 @@ impl SyncOrchestrator {
             ValidationLimits::MIN_EPISODE_OFFSET,
             ValidationLimits::MAX_EPISODE_OFFSET,
         );
-        let (playback, parsed_title, raw_episode, base_episode_key, year) = {
+        let (playback, parsed_title, raw_episode, base_episode_key, alt_titles, year) = {
             let st = self.tracking.lock().expect("tracking lock poisoned");
             (
                 st.current_playback.clone(),
                 st.current_parsed_title.clone(),
                 st.current_raw_episode,
                 st.current_base_episode_key.clone(),
+                st.current_alt_titles.clone(),
                 st.current_year,
             )
         };
@@ -300,11 +301,28 @@ impl SyncOrchestrator {
             }
         }
 
+        let map_sig = self
+            .deps
+            .mapping_store
+            .as_ref()
+            .and_then(|s| s.find_for_title(&parsed_title))
+            .map(|m| format!("{}:{}", m.media_id, m.episode_offset))
+            .unwrap_or_default();
+        let alt_key = alt_titles
+            .iter()
+            .map(|s| s.trim().to_lowercase())
+            .collect::<Vec<_>>()
+            .join("|");
+        let synced_episode_key = format!("{base_episode_key}::{alt_key}::{map_sig}");
+
         let adjusted_ep = apply_episode_offset(raw_episode, clamped_offset);
         let effective_ep = resolve_effective_episode(adjusted_ep, Some(&resolved.media));
 
         {
             let mut st = self.tracking.lock().expect("tracking lock poisoned");
+            if st.current_base_episode_key == base_episode_key {
+                st.current_episode_key = synced_episode_key;
+            }
             st.current_resolved = Some(resolved.clone());
             st.current_episode_offset = clamped_offset;
             st.current_is_custom_mapped = remember_mapping;

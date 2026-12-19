@@ -515,24 +515,20 @@ fn render_auth_callback_html(nonce: Option<&str>) -> String {
       display: flex;
       align-items: center;
       justify-content: center;
-      background-color: #f3f7fc;
-      background-image:
-        radial-gradient(circle at 14% 18%, rgba(154, 208, 248, 0.36), transparent 48%),
-        radial-gradient(circle at 86% 16%, rgba(242, 185, 205, 0.30), transparent 44%),
-        radial-gradient(circle at 80% 88%, rgba(152, 218, 212, 0.24), transparent 46%);
-      color: #1e2b45;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      background-color: #f6f5f0;
+      color: #1f242c;
+      font-family: 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
       padding: 24px;
     }}
     .card {{
-      max-width: 460px;
+      max-width: 440px;
       width: 100%;
-      background: rgba(255, 255, 255, 0.92);
-      border: 1px solid rgba(145, 179, 214, 0.38);
-      border-radius: 16px;
+      background: #ffffff;
+      border: 1px solid #e5e2d9;
+      border-radius: 12px;
       padding: 28px;
       text-align: center;
-      box-shadow: 0 12px 32px rgba(45, 76, 118, 0.1);
+      box-shadow: 0 2px 10px rgba(24, 26, 32, 0.06);
     }}
     .badge {{
       display: inline-block;
@@ -541,13 +537,13 @@ fn render_auth_callback_html(nonce: Option<&str>) -> String {
       font-size: 12px;
       font-weight: 600;
       margin-bottom: 14px;
-      background: rgba(79, 149, 214, 0.15);
-      color: #3576b8;
+      background: rgba(59, 109, 148, 0.11);
+      color: #2c5576;
     }}
-    .badge.ok {{ background: rgba(47, 150, 142, 0.16); color: #21756e; }}
-    .badge.err {{ background: rgba(200, 75, 104, 0.15); color: #a93652; }}
-    h1 {{ font-size: 18px; margin-bottom: 10px; color: #1e2b45; }}
-    p {{ font-size: 14px; color: #4c5f7d; line-height: 1.5; word-break: break-word; }}
+    .badge.ok {{ background: rgba(47, 122, 114, 0.12); color: #235e58; }}
+    .badge.err {{ background: rgba(168, 68, 86, 0.12); color: #893242; }}
+    h1 {{ font-size: 18px; margin-bottom: 10px; color: #1f242c; }}
+    p {{ font-size: 14px; color: #58606c; line-height: 1.5; word-break: break-word; }}
   </style>
 </head>
 <body>

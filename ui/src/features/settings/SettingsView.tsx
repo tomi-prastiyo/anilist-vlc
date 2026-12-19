@@ -45,8 +45,8 @@ const THEME_MODES: readonly {
   label: string;
   icon: typeof Sun;
 }[] = [
-  { id: 'light', label: 'Sakura Light', icon: Sun },
-  { id: 'dark', label: 'Twilight Dark', icon: Moon },
+  { id: 'light', label: 'Light', icon: Sun },
+  { id: 'dark', label: 'Dark', icon: Moon },
   { id: 'system', label: 'System', icon: Monitor },
 ];
 
@@ -156,9 +156,8 @@ export function SettingsView({
         />
         <div className="hiyori-settings-banner-scrim" aria-hidden="true" />
         <div className="hiyori-settings-banner-body">
-          <span className="theme-tag">Hiyori Shiina Theme</span>
           <h2>Library &amp; Sync Settings</h2>
-          <p>Customize your Hiyori Shiina backdrop and sync preferences</p>
+          <p>Appearance, backdrop artwork, and playback preferences</p>
         </div>
       </section>
 
@@ -166,8 +165,8 @@ export function SettingsView({
       {saveError && <AlertBanner tone="error" message={saveError} />}
 
       <Card
-        title="Hiyori Theme &amp; Appearance"
-        subtitle="Switch between Sakura Daylight and Twilight Library Dark Mode, backdrop artwork, and effects"
+        title="Appearance"
+        subtitle="Color mode, backdrop artwork, and subtle visual preferences"
         icon={<ImageIcon size={18} />}
       >
         <div className="stack-md">
@@ -364,7 +363,7 @@ export function SettingsView({
       >
         {mappings.length === 0 ? (
           <p className="ui-card-subtitle">
-            No custom mappings yet. Use &ldquo;Wrong Anime?&rdquo; on the Now
+            No custom mappings yet. Use &ldquo;Fix Match&rdquo; on the Now
             Playing card to override a title or set an Episode Offset.
           </p>
         ) : (

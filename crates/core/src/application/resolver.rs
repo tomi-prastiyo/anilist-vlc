@@ -117,8 +117,10 @@ pub struct MediaResolverService {
     scoring: ScoringConfig,
     resolved_cache: TtlCache<String, ResolvedCacheEntry>,
     user_list_cache: TtlCache<String, Arc<Vec<IndexedUserEntry>>>,
+    search_cache: TtlCache<String, Vec<MediaInfo>>,
     list_singleflight: SingleFlight<Arc<Vec<IndexedUserEntry>>>,
     resolve_singleflight: SingleFlight<Option<MediaInfo>>,
+    search_singleflight: SingleFlight<Vec<MediaInfo>>,
     disk_cache: Option<Arc<DiskCacheStore>>,
 }
 
@@ -185,8 +187,10 @@ impl MediaResolverService {
             scoring,
             resolved_cache,
             user_list_cache,
+            search_cache: TtlCache::new(60_000, 64),
             list_singleflight: SingleFlight::new(),
             resolve_singleflight: SingleFlight::new(),
+            search_singleflight: SingleFlight::new(),
             disk_cache,
         }
     }
@@ -321,6 +325,7 @@ impl MediaResolverService {
     pub fn clear_caches(&self) {
         self.resolved_cache.clear();
         self.user_list_cache.clear();
+        self.search_cache.clear();
         if let Some(ref store) = self.disk_cache {
             let _ = store.save(&PersistentCacheSnapshot::default());
         }
@@ -331,7 +336,21 @@ impl MediaResolverService {
         if trimmed.is_empty() {
             return Ok(Vec::new());
         }
-        self.ani_list_client.search_anime(trimmed).await
+        let cache_key = trimmed.to_lowercase();
+        if let Some(cached) = self.search_cache.get(&cache_key) {
+            return Ok(cached);
+        }
+        let client = Arc::clone(&self.ani_list_client);
+        let q = trimmed.to_string();
+        let results = self
+            .search_singleflight
+            .run(cache_key.clone(), || async move {
+                client.search_anime(&q).await.map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(AppError::AniList)?;
+        self.search_cache.set(cache_key, results.clone());
+        Ok(results)
     }
 
     pub async fn resolve_by_id(
