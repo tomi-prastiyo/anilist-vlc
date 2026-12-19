@@ -70,6 +70,9 @@ impl SyncProgressUseCase {
                 .find(|entry| entry.media_id == media.id),
         };
 
+        let previous_progress = existing.as_ref().map(|e| e.progress);
+        let previous_status = existing.as_ref().map(|e| e.status);
+
         if let Some(total_eps) = media.episodes.filter(|&e| e > 0) {
             if episode > total_eps {
                 return Ok(SyncProgressResult {
@@ -86,6 +89,8 @@ impl SyncProgressUseCase {
                         .as_ref()
                         .map(|e| e.status)
                         .unwrap_or(MediaListStatus::Current),
+                    previous_progress,
+                    previous_status,
                 });
             }
         }
@@ -102,6 +107,8 @@ impl SyncProgressUseCase {
                 title: media.title.clone(),
                 episode,
                 status: MediaListStatus::Completed,
+                previous_progress,
+                previous_status,
             });
         }
 
@@ -118,6 +125,8 @@ impl SyncProgressUseCase {
                     title: media.title.clone(),
                     episode,
                     status: entry.status,
+                    previous_progress,
+                    previous_status,
                 });
             }
         }
@@ -198,6 +207,48 @@ impl SyncProgressUseCase {
             title: media.title.clone(),
             episode: saved.progress,
             status: saved.status,
+            previous_progress,
+            previous_status,
+        })
+    }
+
+    pub async fn undo_sync(
+        &self,
+        media_id: i64,
+        title: &str,
+        previous_progress: Option<u32>,
+        previous_status: Option<MediaListStatus>,
+        user: &UserIdentifier,
+    ) -> AppResult<SyncProgressResult> {
+        let restore_progress = previous_progress.unwrap_or(0);
+        let restore_status = previous_status.unwrap_or(MediaListStatus::Planning);
+
+        let saved = self
+            .ani_list_client
+            .save_progress(media_id, restore_progress, Some(restore_status), None)
+            .await?;
+
+        if let Ok(Some(resolved)) = self.media_resolver.resolve_by_id(media_id, Some(user)).await {
+            self.media_resolver.update_cached_progress(
+                Some(user),
+                &resolved.media,
+                saved.progress,
+                saved.status,
+                saved.started_at,
+                saved.completed_at,
+            );
+        }
+
+        Ok(SyncProgressResult {
+            synced: true,
+            skipped: false,
+            reason: None,
+            media_id,
+            title: title.to_string(),
+            episode: saved.progress,
+            status: saved.status,
+            previous_progress,
+            previous_status,
         })
     }
 }

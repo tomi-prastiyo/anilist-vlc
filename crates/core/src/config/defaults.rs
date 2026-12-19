@@ -10,6 +10,8 @@ impl AppInfo {
     pub const CONFIG_DIR: &'static str = ".anilist-vlc";
     pub const CONFIG_FILE: &'static str = "config.json";
     pub const CACHE_FILE: &'static str = "cache.json";
+    pub const MAPPINGS_FILE: &'static str = "mappings.json";
+    pub const HISTORY_FILE: &'static str = "history.json";
     pub const LOG_DIR: &'static str = "logs";
 }
 
@@ -61,7 +63,7 @@ impl Defaults {
     pub const EPISODE_DURATION_TOLERANCE_MINUTES: u64 = 10;
     pub const MIN_MOVIE_DURATION_MINUTES: u64 = 50;
     pub const DURATION_BUCKET_STEP_SECONDS: f64 = 900.0;
-    pub const MAX_SYNC_HISTORY: usize = 20;
+    pub const MAX_SYNC_HISTORY: usize = 50;
     pub const DISCORD_SEEK_DRIFT_SECONDS: i64 = 10;
     pub const DISCORD_RECONNECT_BASE_MS: u64 = 5_000;
     pub const DISCORD_RECONNECT_MAX_MS: u64 = 60_000;
@@ -83,6 +85,8 @@ impl ValidationLimits {
     pub const MAX_POLL_INTERVAL_MS: u64 = 60_000;
     pub const MIN_SYNC_THRESHOLD_PERCENT: u8 = 10;
     pub const MAX_SYNC_THRESHOLD_PERCENT: u8 = 100;
+    pub const MIN_EPISODE_OFFSET: i32 = -2000;
+    pub const MAX_EPISODE_OFFSET: i32 = 2000;
 }
 
 /// Cache TTLs and capacity limits.

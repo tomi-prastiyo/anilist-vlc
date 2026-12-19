@@ -7,7 +7,8 @@ use anilist_vlc_core::application::{
 };
 use anilist_vlc_core::config::defaults::AniListEndpoints;
 use anilist_vlc_core::config::{
-    AniListSettingsPatch, AppSettingsPatch, ConfigStore, SyncPreferencesPatch, VlcSettings,
+    AniListSettingsPatch, AppSettingsPatch, ConfigStore, HistoryStore, SyncPreferencesPatch,
+    TitleMappingStore, VlcSettings,
 };
 use anilist_vlc_core::domain::models::{
     AniListHealth, AnimeReleaseStatus, AuthProfile, ConnectionStatus, DiscordHealth, FuzzyDate,
@@ -29,6 +30,7 @@ use anilist_vlc_core::infrastructure::discord::ipc::activity_to_json;
 use anilist_vlc_core::infrastructure::http::build_http_client;
 use anilist_vlc_core::infrastructure::players::{VlcPlayerAdapter, WebMediaPlayerAdapter};
 use anilist_vlc_core::infrastructure::rate_limit::RateLimitManager;
+use anilist_vlc_core::orchestrator::controller::apply_episode_offset;
 use anilist_vlc_core::orchestrator::{OrchestratorDeps, ServiceManager, SyncOrchestrator};
 use async_trait::async_trait;
 use axum::routing::post;
@@ -99,6 +101,15 @@ impl AnimeClient for FakeAniListClient {
         Ok((self.search_fn)(query))
     }
 
+    async fn get_media_by_id(&self, media_id: i64) -> AppResult<Option<MediaInfo>> {
+        if let Some(entry) = (self.list_fn)().into_iter().find(|e| e.media_id == media_id) {
+            return Ok(Some(entry.media));
+        }
+        Ok((self.search_fn)(&format!("id:{media_id}"))
+            .into_iter()
+            .find(|m| m.id == media_id))
+    }
+
     async fn search_anime_batch(&self, queries: &[String]) -> AppResult<Vec<MediaInfo>> {
         self.calls.batch_search.fetch_add(1, Ordering::SeqCst);
         let mut seen = std::collections::HashSet::new();
@@ -129,6 +140,7 @@ impl AnimeClient for FakeAniListClient {
             media_id,
             progress,
             status: status.unwrap_or(MediaListStatus::Current),
+            score_raw: None,
             started_at: dates.as_ref().and_then(|d| d.started_at.clone()),
             completed_at: dates.and_then(|d| d.completed_at),
         })
@@ -177,6 +189,7 @@ fn make_media(id: i64, title: &str) -> MediaInfo {
         season: None,
         year: None,
         status: None,
+        next_airing_episode: None,
         site_url: format!("https://anilist.co/anime/{id}"),
     }
 }
@@ -374,6 +387,8 @@ async fn resolver_uses_cache_watching_list_search_priority_and_translation_fallb
                     media_id: 101,
                     progress: 5,
                     status: MediaListStatus::Current,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: m1_c.clone(),
@@ -382,6 +397,8 @@ async fn resolver_uses_cache_watching_list_search_priority_and_translation_fallb
                     media_id: 203,
                     progress: 2,
                     status: MediaListStatus::Current,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: m2_s2_c.clone(),
@@ -390,6 +407,8 @@ async fn resolver_uses_cache_watching_list_search_priority_and_translation_fallb
                     media_id: 303,
                     progress: 1,
                     status: MediaListStatus::Planning,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: m3_c.clone(),
@@ -498,6 +517,8 @@ async fn resolver_picks_food_wars_tv_over_ova_and_expands_s2_part2() {
                     media_id: 20923,
                     progress: 24,
                     status: MediaListStatus::Completed,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: fw_tv.clone(),
@@ -506,6 +527,8 @@ async fn resolver_picks_food_wars_tv_over_ova_and_expands_s2_part2() {
                     media_id: 21691,
                     progress: 2,
                     status: MediaListStatus::Completed,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: fw_ova.clone(),
@@ -621,6 +644,8 @@ async fn resolver_distinguishes_movie_vs_tv_duration_without_breaking_1h_premier
             media_id: 101291,
             progress: 13,
             status: MediaListStatus::Completed,
+            score_raw: None,
+            updated_at: None,
             started_at: None,
             completed_at: None,
             media: bunny_tv.clone(),
@@ -629,6 +654,8 @@ async fn resolver_distinguishes_movie_vs_tv_duration_without_breaking_1h_premier
             media_id: 104157,
             progress: 0,
             status: MediaListStatus::Repeating,
+            score_raw: None,
+            updated_at: None,
             started_at: None,
             completed_at: None,
             media: dreaming_movie.clone(),
@@ -637,6 +664,8 @@ async fn resolver_distinguishes_movie_vs_tv_duration_without_breaking_1h_premier
             media_id: 199340,
             progress: 0,
             status: MediaListStatus::Planning,
+            score_raw: None,
+            updated_at: None,
             started_at: None,
             completed_at: None,
             media: dear_movie.clone(),
@@ -645,6 +674,8 @@ async fn resolver_distinguishes_movie_vs_tv_duration_without_breaking_1h_premier
             media_id: 150672,
             progress: 0,
             status: MediaListStatus::Current,
+            score_raw: None,
+            updated_at: None,
             started_at: None,
             completed_at: None,
             media: oshi_tv,
@@ -653,6 +684,8 @@ async fn resolver_distinguishes_movie_vs_tv_duration_without_breaking_1h_premier
             media_id: 21355,
             progress: 0,
             status: MediaListStatus::Current,
+            score_raw: None,
+            updated_at: None,
             started_at: None,
             completed_at: None,
             media: rezero_tv,
@@ -661,6 +694,8 @@ async fn resolver_distinguishes_movie_vs_tv_duration_without_breaking_1h_premier
             media_id: 100049,
             progress: 1,
             status: MediaListStatus::Completed,
+            score_raw: None,
+            updated_at: None,
             started_at: None,
             completed_at: None,
             media: rezero_movie,
@@ -785,6 +820,8 @@ async fn resolver_3tier_priority_and_releasing_boost_for_remakes() {
                 media_id: 178868,
                 progress: 10,
                 status: MediaListStatus::Current,
+                score_raw: None,
+                updated_at: None,
                 started_at: None,
                 completed_at: None,
                 media: r26.clone(),
@@ -891,6 +928,8 @@ async fn sync_progress_handles_thresholds_guards_transitions_and_watch_dates() {
                     media_id: 500,
                     progress: 5,
                     status: MediaListStatus::Current,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: media.clone(),
@@ -914,6 +953,8 @@ async fn sync_progress_handles_thresholds_guards_transitions_and_watch_dates() {
                     media_id: 500,
                     progress: 12,
                     status: MediaListStatus::Completed,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: media.clone(),
@@ -953,6 +994,8 @@ async fn sync_progress_handles_thresholds_guards_transitions_and_watch_dates() {
                     media_id: 500,
                     progress: 0,
                     status: MediaListStatus::Planning,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: media.clone(),
@@ -995,6 +1038,8 @@ async fn sync_progress_handles_thresholds_guards_transitions_and_watch_dates() {
                     media_id: 500,
                     progress: 12,
                     status: MediaListStatus::Repeating,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: Some(old_start.clone()),
                     completed_at: Some(old_complete.clone()),
                     media: media.clone(),
@@ -1023,6 +1068,8 @@ async fn sync_progress_handles_thresholds_guards_transitions_and_watch_dates() {
                     media_id: 500,
                     progress: 11,
                     status: MediaListStatus::Repeating,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: Some(today.clone()),
                     completed_at: Some(old_complete),
                     media: media.clone(),
@@ -1239,6 +1286,8 @@ async fn disk_cache_negative_cache_and_singleflight_reduce_api_calls() {
                 media_id: 101,
                 progress: 1,
                 status: MediaListStatus::Current,
+                score_raw: None,
+                updated_at: None,
                 started_at: None,
                 completed_at: None,
                 media: media_c.clone(),
@@ -1525,6 +1574,8 @@ async fn orchestrator_movie_auto_and_manual_sync_plus_granular_hot_reload() {
                 media_id: 104157,
                 progress: 0,
                 status: MediaListStatus::Planning,
+                score_raw: None,
+                updated_at: None,
                 started_at: None,
                 completed_at: None,
                 media: movie_c.clone(),
@@ -1657,6 +1708,8 @@ async fn orchestrator_movie_auto_and_manual_sync_plus_granular_hot_reload() {
         wake_notify: Arc::new(Notify::new()),
         on_snapshot_change: None,
         max_sync_history: 20,
+        mapping_store: None,
+        history_store: None,
     });
 
     orchestrator.start(60_000).await;
@@ -1990,6 +2043,8 @@ async fn resolver_resolves_localized_bilibili_title_and_rejects_false_fuzzy_matc
                     media_id: 21355,
                     progress: 5,
                     status: MediaListStatus::Current,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: list_rezero.clone(),
@@ -1998,6 +2053,8 @@ async fn resolver_resolves_localized_bilibili_title_and_rejects_false_fuzzy_matc
                     media_id: 161645,
                     progress: 12,
                     status: MediaListStatus::Current,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: list_apothecary.clone(),
@@ -2006,6 +2063,8 @@ async fn resolver_resolves_localized_bilibili_title_and_rejects_false_fuzzy_matc
                     media_id: 20729,
                     progress: 10,
                     status: MediaListStatus::Current,
+                    score_raw: None,
+                    updated_at: None,
                     started_at: None,
                     completed_at: None,
                     media: list_wt.clone(),
@@ -2168,6 +2227,8 @@ async fn resolver_resolves_localized_bilibili_title_and_rejects_false_fuzzy_matc
                 media_id: 211778,
                 progress: 0,
                 status: MediaListStatus::Current,
+                score_raw: None,
+                updated_at: None,
                 started_at: None,
                 completed_at: None,
                 media: sw_tier1.clone(),
@@ -2327,6 +2388,8 @@ async fn orchestrator_reresolves_when_alt_titles_arrive_on_same_episode() {
         wake_notify: Arc::new(Notify::new()),
         on_snapshot_change: None,
         max_sync_history: 20,
+        mapping_store: None,
+        history_store: None,
     });
 
     orchestrator.tick().await;
@@ -2343,4 +2406,397 @@ async fn orchestrator_reresolves_when_alt_titles_arrive_on_same_episode() {
         snap2.now_playing.as_ref().unwrap().media.as_ref().unwrap().id,
         211778
     );
+}
+
+#[test]
+fn title_mapping_and_history_stores_persist_and_clamp_offsets() {
+    let tmp = TempDir::new().unwrap();
+    let map_path = tmp.path().join("mappings.json");
+    let store = TitleMappingStore::new_at(map_path.clone());
+    let saved = store
+        .upsert(
+            "My Anime Cour 2",
+            999,
+            "My Anime Part 2",
+            Some("https://example.com/c.jpg".to_string()),
+            -9999,
+        )
+        .unwrap();
+    assert_eq!(saved.episode_offset, -2000);
+    assert_eq!(
+        TitleMappingStore::new_at(map_path)
+            .find_for_title("my anime cour 2")
+            .unwrap()
+            .media_id,
+        999
+    );
+
+    let remaining = store.delete(&saved.key).unwrap();
+    assert!(remaining.is_empty());
+
+    assert_eq!(apply_episode_offset(Some(13), -12), Some(1));
+    assert_eq!(apply_episode_offset(Some(5), -10), None);
+    assert_eq!(apply_episode_offset(None, 3), None);
+
+    let hist_path = tmp.path().join("history.json");
+    let hist = HistoryStore::new_at(hist_path.clone(), 2);
+    hist.save(&[
+        anilist_vlc_core::domain::models::SyncHistoryItem {
+            id: "1".to_string(),
+            media_id: 10,
+            title: "First".to_string(),
+            episode: 1,
+            status: MediaListStatus::Current,
+            source: "vlc".to_string(),
+            synced_at: 100,
+            cover_image: None,
+            previous_progress: Some(0),
+            previous_status: Some(MediaListStatus::Planning),
+            undone: false,
+        },
+        anilist_vlc_core::domain::models::SyncHistoryItem {
+            id: "2".to_string(),
+            media_id: 11,
+            title: "Second".to_string(),
+            episode: 2,
+            status: MediaListStatus::Current,
+            source: "vlc".to_string(),
+            synced_at: 200,
+            cover_image: None,
+            previous_progress: None,
+            previous_status: None,
+            undone: true,
+        },
+        anilist_vlc_core::domain::models::SyncHistoryItem {
+            id: "3".to_string(),
+            media_id: 12,
+            title: "Third".to_string(),
+            episode: 3,
+            status: MediaListStatus::Current,
+            source: "vlc".to_string(),
+            synced_at: 300,
+            cover_image: None,
+            previous_progress: None,
+            previous_status: None,
+            undone: false,
+        },
+    ])
+    .unwrap();
+    let loaded = HistoryStore::new_at(hist_path, 5).load();
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[0].id, "1");
+    assert_eq!(loaded[1].previous_progress, None);
+    assert!(loaded[1].undone);
+}
+
+#[tokio::test]
+async fn orchestrator_applies_custom_mapping_episode_offset_override_undo_and_pause() {
+    let mut cour2 = make_media(555, "Example Show Part 2");
+    cour2.format = Some(MediaFormat::Tv);
+    cour2.episodes = Some(12);
+
+    let cour2_c = cour2.clone();
+    let client = Arc::new(FakeAniListClient::new(
+        move || {
+            vec![UserMediaListEntry {
+                media_id: 555,
+                progress: 0,
+                status: MediaListStatus::Planning,
+                score_raw: None,
+                updated_at: None,
+                started_at: None,
+                completed_at: None,
+                media: cour2_c.clone(),
+            }]
+        },
+        |_| vec![],
+    ));
+    let calls = Arc::clone(&client.calls);
+    let resolver = Arc::new(MediaResolverService::new(
+        client.clone(),
+        FakeTranslator::identity(),
+    ));
+    let sync_progress = Arc::new(SyncProgressUseCase::new(client, Arc::clone(&resolver)));
+
+    struct StaticEpisodePlayer;
+    #[async_trait]
+    impl MediaPlayerAdapter for StaticEpisodePlayer {
+        async fn get_playback_status(&self) -> AppResult<Option<PlaybackStatus>> {
+            Ok(Some(PlaybackStatus {
+                source: "vlc".to_string(),
+                raw_title: "Example Show - 13.mkv".to_string(),
+                episode_hint: None,
+                alt_titles: vec![],
+                length: 1400.0,
+                time: 1250.0,
+                state: PlaybackState::Playing,
+            }))
+        }
+        fn get_health_status(&self) -> anilist_vlc_core::domain::models::HealthSnapshot {
+            anilist_vlc_core::domain::models::HealthSnapshot {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+            }
+        }
+    }
+
+    struct NoopPresence;
+    #[async_trait]
+    impl PresenceService for NoopPresence {
+        async fn connect(&self) -> AppResult<()> {
+            Ok(())
+        }
+        async fn disconnect(&self) -> AppResult<()> {
+            Ok(())
+        }
+        async fn set_activity(&self, _activity: DiscordActivity) -> AppResult<()> {
+            Ok(())
+        }
+        async fn clear_activity(&self) -> AppResult<()> {
+            Ok(())
+        }
+        fn get_health_status(&self) -> DiscordHealth {
+            DiscordHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                username: None,
+                enabled: false,
+            }
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let cfg_store = ConfigStore::new_at(tmp.path().join("cfg.json")).unwrap();
+    let settings = cfg_store
+        .update_settings(AppSettingsPatch {
+            anilist: Some(AniListSettingsPatch {
+                access_token: Some("tok".to_string()),
+                user_id: Some(Some(1)),
+                username: Some("tester".to_string()),
+                ..Default::default()
+            }),
+            sync: Some(SyncPreferencesPatch {
+                poll_interval_ms: Some(60_000),
+                auto_sync_paused: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let (settings_tx, settings_rx) = watch::channel(settings.clone());
+    let mapping_store = Arc::new(TitleMappingStore::new_at(tmp.path().join("mappings.json")));
+    let history_store = Arc::new(HistoryStore::new_at(tmp.path().join("history.json"), 20));
+
+    let orchestrator = SyncOrchestrator::new(OrchestratorDeps {
+        media_player: Arc::new(StaticEpisodePlayer),
+        presence_service: Arc::new(NoopPresence),
+        title_parser: Arc::new(AnimeTitleParser::new()),
+        media_resolver: resolver,
+        sync_progress,
+        build_presence: Arc::new(BuildPresenceUseCase::new()),
+        settings_rx,
+        get_health: Arc::new(|| ServiceHealth {
+            vlc: VlcHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                host: "127.0.0.1".to_string(),
+                port: 8080,
+            },
+            web: WebHealth {
+                status: ConnectionStatus::Online,
+                message: "OK".to_string(),
+                port: 47392,
+                active_source: None,
+            },
+            discord: DiscordHealth {
+                status: ConnectionStatus::Offline,
+                message: "Off".to_string(),
+                username: None,
+                enabled: false,
+            },
+            anilist: AniListHealth {
+                status: ConnectionStatus::Online,
+                authenticated: true,
+                profile: Some(AuthProfile {
+                    user_id: 1,
+                    username: "tester".to_string(),
+                    avatar_url: None,
+                }),
+            },
+        }),
+        get_rate_limit: Arc::new(|| RateLimitInfo {
+            remaining: 90,
+            limit: 90,
+            reset_at: 0,
+            is_warning: false,
+            is_critical: false,
+        }),
+        wake_notify: Arc::new(Notify::new()),
+        on_snapshot_change: None,
+        max_sync_history: 20,
+        mapping_store: Some(Arc::clone(&mapping_store)),
+        history_store: Some(Arc::clone(&history_store)),
+    });
+
+    // While paused, auto-sync must NOT fire even past threshold
+    orchestrator.tick().await;
+    assert_eq!(calls.saved.lock().unwrap().len(), 0);
+    assert!(orchestrator.get_snapshot().auto_sync_paused);
+
+    // Override with Episode Offset -12 and remember mapping
+    let overridden = orchestrator
+        .override_current_media(555, -12, true)
+        .await
+        .unwrap();
+    let np = overridden.now_playing.unwrap();
+    assert_eq!(np.media.unwrap().id, 555);
+    assert_eq!(np.episode, Some(1));
+    assert_eq!(np.episode_offset, -12);
+    assert!(np.is_custom_mapped);
+    assert_eq!(mapping_store.list().len(), 1);
+
+    // Resume auto-sync -> auto-syncs adjusted Ep 1 and persists history
+    let mut resumed = settings;
+    resumed.sync.auto_sync_paused = false;
+    settings_tx.send(resumed).unwrap();
+    orchestrator.tick().await;
+    let snap = orchestrator.get_snapshot();
+    assert_eq!(calls.saved.lock().unwrap().len(), 1);
+    assert_eq!(calls.saved.lock().unwrap()[0].1, 1);
+    assert_eq!(snap.sync_history.len(), 1);
+    assert_eq!(snap.sync_history[0].previous_progress, Some(0));
+    assert_eq!(
+        snap.sync_history[0].previous_status,
+        Some(MediaListStatus::Planning)
+    );
+    assert_eq!(history_store.load().len(), 1);
+
+    // Undo restores progress=0, status=PLANNING, marks undone, and does NOT re-sync next tick
+    let hist_id = snap.sync_history[0].id.clone();
+    let undone_res = orchestrator.undo_sync(&hist_id).await.unwrap();
+    assert_eq!(undone_res.episode, 0);
+    assert_eq!(undone_res.status, MediaListStatus::Planning);
+    assert!(orchestrator.get_snapshot().sync_history[0].undone);
+    assert!(history_store.load()[0].undone);
+
+    let saves_after_undo = calls.saved.lock().unwrap().len();
+    orchestrator.tick().await;
+    assert_eq!(calls.saved.lock().unwrap().len(), saves_after_undo);
+}
+
+#[tokio::test]
+async fn library_query_parses_next_airing_score_format_and_updates_entry() {
+    use anilist_vlc_core::domain::models::ScoreFormat;
+
+    // Legacy config without notifyOnSync/startMinimized uses defaults (true, false)
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("legacy_sync.json");
+    std::fs::write(&cfg_path, r#"{ "sync": { "thresholdPercent": 75 } }"#).unwrap();
+    let cfg = ConfigStore::new_at(cfg_path).unwrap().get_settings();
+    assert_eq!(cfg.sync.threshold_percent, 75);
+    assert!(cfg.sync.notify_on_sync);
+    assert!(!cfg.sync.start_minimized);
+
+    let captured_vars = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let vars_clone = Arc::clone(&captured_vars);
+
+    let app = Router::new().route(
+        "/graphql",
+        post(move |Json(body): Json<Value>| {
+            let vars_clone = Arc::clone(&vars_clone);
+            async move {
+                let query = body["query"].as_str().unwrap_or("");
+                vars_clone.lock().unwrap().push(body["variables"].clone());
+                if query.contains("MediaListCollection") {
+                    Json(json!({
+                        "data": {
+                            "MediaListCollection": {
+                                "user": {
+                                    "mediaListOptions": { "scoreFormat": "POINT_10_DECIMAL" }
+                                },
+                                "lists": [{
+                                    "entries": [{
+                                        "mediaId": 98765,
+                                        "progress": 4,
+                                        "status": "CURRENT",
+                                        "scoreRaw": 85.0,
+                                        "updatedAt": 1700000100,
+                                        "startedAt": { "year": 2026, "month": 1, "day": 1 },
+                                        "completedAt": null,
+                                        "media": {
+                                            "id": 98765,
+                                            "title": { "romaji": "Test Library Show", "english": null, "native": null },
+                                            "synonyms": [],
+                                            "coverImage": { "large": "https://example.com/cover.jpg" },
+                                            "episodes": 12,
+                                            "duration": 24,
+                                            "format": "TV",
+                                            "genres": ["Drama"],
+                                            "averageScore": 84,
+                                            "status": "RELEASING",
+                                            "season": "FALL",
+                                            "startDate": { "year": 2026 },
+                                            "nextAiringEpisode": {
+                                                "airingAt": 1800000000,
+                                                "episode": 5,
+                                                "timeUntilAiring": 86400
+                                            }
+                                        }
+                                    }]
+                                }]
+                            }
+                        }
+                    }))
+                } else {
+                    Json(json!({
+                        "data": {
+                            "SaveMediaListEntry": {
+                                "mediaId": 98765,
+                                "progress": 5,
+                                "status": "CURRENT",
+                                "scoreRaw": 90.0,
+                                "startedAt": { "year": 2026, "month": 1, "day": 1 },
+                                "completedAt": null
+                            }
+                        }
+                    }))
+                }
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = AniListClient::with_endpoint(
+        build_http_client().unwrap(),
+        format!("http://{addr}/graphql"),
+        "tok".to_string(),
+        Arc::new(RateLimitManager::new()),
+    );
+    let entries = client
+        .get_user_anime_list(&UserIdentifier::Id(1))
+        .await
+        .unwrap();
+    assert_eq!(client.score_format(), ScoreFormat::Point10Decimal);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].score_raw, Some(85));
+    assert_eq!(entries[0].updated_at, Some(1700000100));
+    assert_eq!(
+        entries[0].media.next_airing_episode.as_ref().unwrap().episode,
+        5
+    );
+
+    let updated = client
+        .update_list_entry(98765, Some(5), None, Some(90), None)
+        .await
+        .unwrap();
+    assert_eq!(updated.progress, 5);
+    assert_eq!(updated.score_raw, Some(90));
+    assert_eq!(captured_vars.lock().unwrap()[1]["scoreRaw"], json!(90));
+
+    server.abort();
 }

@@ -1,11 +1,17 @@
+use crate::application::sync_progress::current_fuzzy_date;
 use crate::application::{
     AnimeTitleParser, BuildPresenceUseCase, MediaResolverService, SyncProgressUseCase,
 };
-use crate::config::defaults::{AppMetadata, Defaults, ScoringConfig};
-use crate::config::{AppSettings, AppSettingsPatch, ConfigStore, VlcSettings};
+use crate::config::defaults::{AppInfo, AppMetadata, Defaults, ScoringConfig};
+use crate::config::{
+    AppSettings, AppSettingsPatch, ConfigStore, HistoryStore, SyncPreferencesPatch,
+    TitleMappingRule, TitleMappingStore, VlcSettings,
+};
 use crate::domain::models::{
-    AniListHealth, AppSnapshot, AuthProfile, ConnectionStatus, DiscordHealth, HealthSnapshot,
-    ServiceHealth, SyncProgressResult, VlcHealth, VlcTestResult, WebHealth,
+    AniListHealth, AppSnapshot, AuthProfile, ConnectionStatus, DiscordHealth, FuzzyDate,
+    HealthSnapshot, MediaInfo, MediaListStatus, SaveProgressDates, ServiceHealth,
+    SyncProgressResult, UpdateLibraryEntryInput, UserLibraryResponse, UserMediaListEntry,
+    VlcHealth, VlcTestResult, WebHealth,
 };
 use crate::domain::ports::{
     AnimeClient, AuthCallbackHandler, AuthService, MediaPlayerAdapter, PresenceService,
@@ -41,6 +47,8 @@ struct RunningServices {
 /// Coordinates lifecycle, dependency wiring, and granular hot-reload for all backend services.
 pub struct ServiceManager {
     config_store: Arc<ConfigStore>,
+    mapping_store: Arc<TitleMappingStore>,
+    history_store: Arc<HistoryStore>,
     http: reqwest::Client,
     rate_limit: Arc<RateLimitManager>,
     ani_list_client: Arc<AniListClient>,
@@ -107,6 +115,20 @@ impl ServiceManager {
         let wake_notify = Arc::new(Notify::new());
         let health_handles = Arc::new(RwLock::new(HealthHandles::default()));
 
+        let config_dir = config_store
+            .path()
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let mapping_store = Arc::new(TitleMappingStore::new_at(
+            config_dir.join(AppInfo::MAPPINGS_FILE),
+        ));
+        let history_store = Arc::new(HistoryStore::new_at(
+            config_dir.join(AppInfo::HISTORY_FILE),
+            Defaults::MAX_SYNC_HISTORY,
+        ));
+        let loaded_history = history_store.load();
+
         let initial_snapshot = AppSnapshot {
             health: build_health_from(
                 &settings,
@@ -115,12 +137,15 @@ impl ServiceManager {
             ),
             now_playing: None,
             rate_limit: rate_limit.get_info(),
-            sync_history: Vec::new(),
+            sync_history: loaded_history,
+            auto_sync_paused: settings.sync.auto_sync_paused,
         };
         let (snapshot_tx, _) = watch::channel(initial_snapshot);
 
         Ok(Arc::new(Self {
             config_store,
+            mapping_store,
+            history_store,
             http,
             rate_limit,
             ani_list_client,
@@ -250,6 +275,8 @@ impl ServiceManager {
             wake_notify: Arc::clone(&self.wake_notify),
             on_snapshot_change: Some(on_snapshot_change),
             max_sync_history: Defaults::MAX_SYNC_HISTORY,
+            mapping_store: Some(Arc::clone(&self.mapping_store)),
+            history_store: Some(Arc::clone(&self.history_store)),
         });
 
         let mut rate_rx = self.rate_limit.subscribe();
@@ -361,6 +388,7 @@ impl ServiceManager {
             if prev.vlc != updated.vlc
                 || prev.anilist != updated.anilist
                 || prev.sync.threshold_percent != updated.sync.threshold_percent
+                || prev.sync.auto_sync_paused != updated.sync.auto_sync_paused
             {
                 orch.trigger_immediate_poll();
             }
@@ -411,6 +439,204 @@ impl ServiceManager {
         }
     }
 
+    pub async fn search_media(&self, query: &str) -> AppResult<Vec<MediaInfo>> {
+        self.media_resolver.search_media(query).await
+    }
+
+    pub async fn override_current_media(
+        &self,
+        media_id: i64,
+        episode_offset: i32,
+        remember_mapping: bool,
+    ) -> AppResult<AppSnapshot> {
+        let orch = {
+            let guard = self.running.lock().await;
+            guard.as_ref().map(|rt| Arc::clone(&rt.orchestrator))
+        }
+        .ok_or_else(|| AppError::Validation("Background services are not running.".to_string()))?;
+        orch.override_current_media(media_id, episode_offset, remember_mapping)
+            .await
+    }
+
+    pub async fn undo_sync(&self, history_id: &str) -> AppResult<SyncProgressResult> {
+        let orch = {
+            let guard = self.running.lock().await;
+            guard.as_ref().map(|rt| Arc::clone(&rt.orchestrator))
+        }
+        .ok_or_else(|| AppError::Validation("Background services are not running.".to_string()))?;
+        orch.undo_sync(history_id).await
+    }
+
+    pub async fn set_auto_sync_paused(&self, paused: bool) -> AppResult<AppSettings> {
+        self.update_settings(AppSettingsPatch {
+            sync: Some(SyncPreferencesPatch {
+                auto_sync_paused: Some(paused),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+    }
+
+    pub fn list_title_mappings(&self) -> Vec<TitleMappingRule> {
+        self.mapping_store.list()
+    }
+
+    pub async fn delete_title_mapping(&self, key: &str) -> AppResult<Vec<TitleMappingRule>> {
+        let remaining = self.mapping_store.delete(key)?;
+        if let Some(ref rt) = *self.running.lock().await {
+            rt.orchestrator.trigger_immediate_poll();
+        }
+        Ok(remaining)
+    }
+
+    pub async fn get_user_library(&self, force_refresh: bool) -> AppResult<UserLibraryResponse> {
+        let settings = self.config_store.get_settings();
+        if !settings.anilist.is_authenticated() {
+            return Err(AppError::NotAuthenticated);
+        }
+        let user_key = settings
+            .anilist
+            .user_key()
+            .ok_or(AppError::NotAuthenticated)?;
+        let mut entries = self
+            .media_resolver
+            .get_user_list(Some(&user_key), force_refresh)
+            .await?;
+        entries.sort_by(|a, b| {
+            b.updated_at
+                .unwrap_or(0)
+                .cmp(&a.updated_at.unwrap_or(0))
+                .then_with(|| a.media.title.to_lowercase().cmp(&b.media.title.to_lowercase()))
+        });
+        Ok(UserLibraryResponse {
+            entries,
+            score_format: self.ani_list_client.score_format(),
+        })
+    }
+
+    pub async fn update_library_entry(
+        &self,
+        input: UpdateLibraryEntryInput,
+    ) -> AppResult<UserMediaListEntry> {
+        let settings = self.config_store.get_settings();
+        if !settings.anilist.is_authenticated() {
+            return Err(AppError::NotAuthenticated);
+        }
+        let user_key = settings
+            .anilist
+            .user_key()
+            .ok_or(AppError::NotAuthenticated)?;
+
+        let existing = self
+            .media_resolver
+            .get_user_list(Some(&user_key), false)
+            .await?
+            .into_iter()
+            .find(|e| e.media_id == input.media_id);
+
+        let media = match existing.as_ref() {
+            Some(entry) => entry.media.clone(),
+            None => self
+                .media_resolver
+                .resolve_by_id(input.media_id, Some(&user_key))
+                .await?
+                .ok_or_else(|| {
+                    AppError::NotFound(format!("Could not find media ID {}.", input.media_id))
+                })?
+                .media,
+        };
+
+        let clamped_progress = input.progress.map(|p| match media.episodes {
+            Some(total) if total > 0 => p.min(total),
+            _ => p,
+        });
+        let clamped_score = input.score_raw.map(|s| s.min(100));
+
+        let next_status = if let Some(explicit) = input.status {
+            Some(explicit)
+        } else if let Some(prog) = clamped_progress {
+            if media.episodes.is_some_and(|total| total > 0 && prog >= total) {
+                Some(MediaListStatus::Completed)
+            } else if existing
+                .as_ref()
+                .is_none_or(|e| e.status == MediaListStatus::Planning && prog > 0)
+            {
+                Some(MediaListStatus::Current)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let today = current_fuzzy_date();
+        let has_started = existing
+            .as_ref()
+            .and_then(|e| e.started_at.as_ref())
+            .is_some_and(FuzzyDate::is_populated);
+        let has_completed = existing
+            .as_ref()
+            .and_then(|e| e.completed_at.as_ref())
+            .is_some_and(FuzzyDate::is_populated);
+
+        let mut dates = SaveProgressDates::default();
+        if clamped_progress.is_some_and(|p| p > 0) && !has_started {
+            dates.started_at = Some(today.clone());
+        }
+        if next_status == Some(MediaListStatus::Completed) && !has_completed {
+            dates.completed_at = Some(today);
+        }
+
+        let saved = self
+            .ani_list_client
+            .update_list_entry(
+                input.media_id,
+                clamped_progress,
+                next_status,
+                clamped_score,
+                (!dates.is_empty()).then_some(dates.clone()),
+            )
+            .await?;
+
+        let updated_started = saved
+            .started_at
+            .or(dates.started_at)
+            .or_else(|| existing.as_ref().and_then(|e| e.started_at.clone()));
+        let updated_completed = saved
+            .completed_at
+            .or(dates.completed_at)
+            .or_else(|| existing.as_ref().and_then(|e| e.completed_at.clone()));
+        let effective_score = if input.score_raw.is_some() {
+            saved.score_raw.or(clamped_score.filter(|&v| v > 0))
+        } else {
+            existing.as_ref().and_then(|e| e.score_raw)
+        };
+
+        self.media_resolver.update_cached_entry_full(
+            Some(&user_key),
+            &media,
+            saved.progress,
+            saved.status,
+            effective_score,
+            input.score_raw.is_some(),
+            updated_started.clone(),
+            updated_completed.clone(),
+        );
+
+        let now_sec = crate::infrastructure::cache::now_epoch_ms() / 1000;
+        Ok(UserMediaListEntry {
+            media_id: input.media_id,
+            progress: saved.progress,
+            status: saved.status,
+            score_raw: effective_score,
+            updated_at: Some(now_sec),
+            started_at: updated_started,
+            completed_at: updated_completed,
+            media,
+        })
+    }
+
     pub async fn test_vlc_connection(&self, vlc: &VlcSettings) -> VlcTestResult {
         if let Some(ref rt) = *self.running.lock().await {
             rt.vlc_adapter.reset_backoff();
@@ -436,7 +662,8 @@ impl ServiceManager {
             health: build_health_from(&settings, &handles, None),
             now_playing: None,
             rate_limit: self.rate_limit.get_info(),
-            sync_history: Vec::new(),
+            sync_history: self.history_store.load(),
+            auto_sync_paused: settings.sync.auto_sync_paused,
         }
     }
 

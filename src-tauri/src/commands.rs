@@ -1,12 +1,15 @@
 use anilist_vlc_core::config::defaults::AppMetadata;
-use anilist_vlc_core::config::{AppSettings, AppSettingsPatch, VlcSettings};
+use anilist_vlc_core::config::{AppSettings, AppSettingsPatch, TitleMappingRule, VlcSettings};
 use anilist_vlc_core::domain::models::{
-    AppSnapshot, AuthProfile, SyncProgressResult, VlcTestResult,
+    AppSnapshot, AuthProfile, MediaInfo, SyncProgressResult, UpdateLibraryEntryInput,
+    UserLibraryResponse, UserMediaListEntry, VlcTestResult,
 };
 use anilist_vlc_core::orchestrator::ServiceManager;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, State};
+use tauri_plugin_autostart::ManagerExt as AutostartExt;
+use tauri_plugin_opener::OpenerExt;
 
 pub struct DesktopState {
     pub service_manager: Arc<ServiceManager>,
@@ -96,6 +99,123 @@ pub async fn manual_sync(
         .manual_sync()
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn search_anilist_media(
+    state: State<'_, DesktopState>,
+    query: String,
+) -> Result<Vec<MediaInfo>, String> {
+    state
+        .service_manager
+        .search_media(&query)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn override_current_media(
+    state: State<'_, DesktopState>,
+    media_id: i64,
+    episode_offset: i32,
+    remember_mapping: bool,
+) -> Result<AppSnapshot, String> {
+    state
+        .service_manager
+        .override_current_media(media_id, episode_offset, remember_mapping)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn undo_sync(
+    state: State<'_, DesktopState>,
+    history_id: String,
+) -> Result<SyncProgressResult, String> {
+    state
+        .service_manager
+        .undo_sync(&history_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn set_auto_sync_paused(
+    state: State<'_, DesktopState>,
+    paused: bool,
+) -> Result<AppSettings, String> {
+    state
+        .service_manager
+        .set_auto_sync_paused(paused)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_title_mappings(state: State<'_, DesktopState>) -> Vec<TitleMappingRule> {
+    state.service_manager.list_title_mappings()
+}
+
+#[tauri::command]
+pub async fn delete_title_mapping(
+    state: State<'_, DesktopState>,
+    key: String,
+) -> Result<Vec<TitleMappingRule>, String> {
+    state
+        .service_manager
+        .delete_title_mapping(&key)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    if !url.starts_with("https://anilist.co/") {
+        return Err("Only AniList URLs can be opened from this action.".to_string());
+    }
+    app.opener()
+        .open_url(&url, None::<&str>)
+        .map_err(|e| format!("Failed to open browser: {e}"))
+}
+
+#[tauri::command]
+pub async fn get_user_library(
+    state: State<'_, DesktopState>,
+    force_refresh: bool,
+) -> Result<UserLibraryResponse, String> {
+    state
+        .service_manager
+        .get_user_library(force_refresh)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_library_entry(
+    state: State<'_, DesktopState>,
+    input: UpdateLibraryEntryInput,
+) -> Result<UserMediaListEntry, String> {
+    state
+        .service_manager
+        .update_library_entry(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_autostart_enabled(app: AppHandle) -> Result<bool, String> {
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let autolaunch = app.autolaunch();
+    if enabled {
+        autolaunch.enable().map_err(|e| e.to_string())?;
+    } else {
+        autolaunch.disable().map_err(|e| e.to_string())?;
+    }
+    autolaunch.is_enabled().map_err(|e| e.to_string())
 }
 
 #[tauri::command]

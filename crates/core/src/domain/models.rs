@@ -75,6 +75,31 @@ impl MediaFormat {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ScoreFormat {
+    #[serde(rename = "POINT_100")]
+    Point100,
+    #[serde(rename = "POINT_10_DECIMAL")]
+    Point10Decimal,
+    #[default]
+    #[serde(rename = "POINT_10")]
+    Point10,
+    #[serde(rename = "POINT_5")]
+    Point5,
+    #[serde(rename = "POINT_3")]
+    Point3,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextAiringEpisode {
+    pub airing_at: u64,
+    pub episode: u32,
+    pub time_until_airing: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AnimeReleaseStatus {
@@ -200,6 +225,8 @@ pub struct MediaInfo {
     pub year: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<AnimeReleaseStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_airing_episode: Option<NextAiringEpisode>,
     pub site_url: String,
 }
 
@@ -241,6 +268,8 @@ pub struct SavedProgress {
     pub media_id: i64,
     pub progress: u32,
     pub status: MediaListStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_raw: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<FuzzyDate>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -253,11 +282,34 @@ pub struct UserMediaListEntry {
     pub media_id: i64,
     pub progress: u32,
     pub status: MediaListStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_raw: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<FuzzyDate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<FuzzyDate>,
     pub media: MediaInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserLibraryResponse {
+    pub entries: Vec<UserMediaListEntry>,
+    pub score_format: ScoreFormat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateLibraryEntryInput {
+    pub media_id: i64,
+    #[serde(default)]
+    pub progress: Option<u32>,
+    #[serde(default)]
+    pub status: Option<MediaListStatus>,
+    #[serde(default)]
+    pub score_raw: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -356,6 +408,10 @@ pub struct NowPlayingState {
     pub sync_status: SyncStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync_message: Option<String>,
+    #[serde(default)]
+    pub episode_offset: i32,
+    #[serde(default)]
+    pub is_custom_mapped: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,6 +426,12 @@ pub struct SyncHistoryItem {
     pub synced_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cover_image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_progress: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_status: Option<MediaListStatus>,
+    #[serde(default)]
+    pub undone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,6 +445,10 @@ pub struct SyncProgressResult {
     pub title: String,
     pub episode: u32,
     pub status: MediaListStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_progress: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_status: Option<MediaListStatus>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -392,6 +458,8 @@ pub struct AppSnapshot {
     pub now_playing: Option<NowPlayingState>,
     pub rate_limit: RateLimitInfo,
     pub sync_history: Vec<SyncHistoryItem>,
+    #[serde(default)]
+    pub auto_sync_paused: bool,
 }
 
 /// Sanitizes duration/position values into finite non-negative seconds.

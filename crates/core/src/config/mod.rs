@@ -1,4 +1,6 @@
 pub mod defaults;
+pub mod history;
+pub mod mappings;
 pub mod store;
 
 use crate::config::defaults::{AniListEndpoints, Defaults, ValidationLimits};
@@ -11,6 +13,8 @@ pub use defaults::{
     Defaults as ConfigDefaults, DiscordLimits, RateLimitDefaults, ScoringConfig,
     ValidationLimits as Limits,
 };
+pub use history::HistoryStore;
+pub use mappings::{normalize_mapping_key, TitleMappingRule, TitleMappingStore};
 pub use store::ConfigStore;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -105,12 +109,22 @@ impl Default for DiscordSettings {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncPreferences {
     pub threshold_percent: u8,
     pub poll_interval_ms: u64,
     pub web_port: u16,
+    #[serde(default)]
+    pub auto_sync_paused: bool,
+    #[serde(default = "default_true")]
+    pub notify_on_sync: bool,
+    #[serde(default)]
+    pub start_minimized: bool,
 }
 
 impl Default for SyncPreferences {
@@ -119,6 +133,9 @@ impl Default for SyncPreferences {
             threshold_percent: Defaults::SYNC_THRESHOLD_PERCENT,
             poll_interval_ms: Defaults::POLL_INTERVAL_MS,
             web_port: Defaults::WEB_SYNC_PORT,
+            auto_sync_paused: false,
+            notify_on_sync: true,
+            start_minimized: false,
         }
     }
 }
@@ -168,6 +185,9 @@ pub struct SyncPreferencesPatch {
     pub threshold_percent: Option<u8>,
     pub poll_interval_ms: Option<u64>,
     pub web_port: Option<u16>,
+    pub auto_sync_paused: Option<bool>,
+    pub notify_on_sync: Option<bool>,
+    pub start_minimized: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -220,6 +240,9 @@ pub(crate) struct RawSyncConfig {
     pub threshold_percent: Option<Value>,
     pub poll_interval_ms: Option<Value>,
     pub web_port: Option<Value>,
+    pub auto_sync_paused: Option<Value>,
+    pub notify_on_sync: Option<Value>,
+    pub start_minimized: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -404,6 +427,9 @@ pub(crate) fn normalize_raw_config_with_env(raw: RawConfig, use_env: bool) -> Ap
                 ValidationLimits::PORT_MIN,
                 ValidationLimits::PORT_MAX,
             ),
+            auto_sync_paused: matches!(sync_raw.auto_sync_paused, Some(Value::Bool(true))),
+            notify_on_sync: !matches!(sync_raw.notify_on_sync, Some(Value::Bool(false))),
+            start_minimized: matches!(sync_raw.start_minimized, Some(Value::Bool(true))),
         },
     }
 }
@@ -465,6 +491,15 @@ pub(crate) fn apply_patch(current: &AppSettings, patch: AppSettingsPatch) -> App
         }
         if let Some(web_port) = sync.web_port {
             next.sync.web_port = web_port;
+        }
+        if let Some(auto_sync_paused) = sync.auto_sync_paused {
+            next.sync.auto_sync_paused = auto_sync_paused;
+        }
+        if let Some(notify_on_sync) = sync.notify_on_sync {
+            next.sync.notify_on_sync = notify_on_sync;
+        }
+        if let Some(start_minimized) = sync.start_minimized {
+            next.sync.start_minimized = start_minimized;
         }
     }
 

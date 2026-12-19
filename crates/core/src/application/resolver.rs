@@ -249,6 +249,30 @@ impl MediaResolverService {
         started_at: Option<FuzzyDate>,
         completed_at: Option<FuzzyDate>,
     ) {
+        self.update_cached_entry_full(
+            user,
+            media,
+            progress,
+            status,
+            None,
+            false,
+            started_at,
+            completed_at,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_cached_entry_full(
+        &self,
+        user: Option<&UserIdentifier>,
+        media: &MediaInfo,
+        progress: u32,
+        status: MediaListStatus,
+        score_raw: Option<u32>,
+        update_score: bool,
+        started_at: Option<FuzzyDate>,
+        completed_at: Option<FuzzyDate>,
+    ) {
         let Some(user) = user else {
             return;
         };
@@ -257,11 +281,16 @@ impl MediaResolverService {
             return;
         };
 
+        let now_sec = crate::infrastructure::cache::now_epoch_ms() / 1000;
         let mut next: Vec<IndexedUserEntry> = current.as_ref().clone();
         if let Some(pos) = next.iter().position(|e| e.entry.media_id == media.id) {
             let mut updated_entry = next[pos].entry.clone();
             updated_entry.progress = progress;
             updated_entry.status = status;
+            updated_entry.updated_at = Some(now_sec);
+            if update_score {
+                updated_entry.score_raw = score_raw;
+            }
             if let Some(started) = started_at {
                 updated_entry.started_at = Some(started);
             }
@@ -276,6 +305,8 @@ impl MediaResolverService {
                     media_id: media.id,
                     progress,
                     status,
+                    score_raw: if update_score { score_raw } else { None },
+                    updated_at: Some(now_sec),
                     started_at,
                     completed_at,
                     media: media.clone(),
@@ -293,6 +324,51 @@ impl MediaResolverService {
         if let Some(ref store) = self.disk_cache {
             let _ = store.save(&PersistentCacheSnapshot::default());
         }
+    }
+
+    pub async fn search_media(&self, query: &str) -> AppResult<Vec<MediaInfo>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.ani_list_client.search_anime(trimmed).await
+    }
+
+    pub async fn resolve_by_id(
+        &self,
+        media_id: i64,
+        user: Option<&UserIdentifier>,
+    ) -> AppResult<Option<ResolvedMediaResult>> {
+        if let Some(u) = user {
+            if let Ok(list) = self.get_user_list(Some(u), false).await {
+                if let Some(entry) = list.into_iter().find(|e| e.media_id == media_id) {
+                    return Ok(Some(ResolvedMediaResult {
+                        media: entry.media.clone(),
+                        list_entry: Some(entry),
+                    }));
+                }
+            }
+        }
+
+        let cache_key = format!("id:{media_id}");
+        if let Some(ResolvedCacheEntry::Found(media)) = self.resolved_cache.get(&cache_key) {
+            return Ok(Some(ResolvedMediaResult {
+                media: *media,
+                list_entry: None,
+            }));
+        }
+
+        let Some(media) = self.ani_list_client.get_media_by_id(media_id).await? else {
+            return Ok(None);
+        };
+
+        self.resolved_cache
+            .set(cache_key, ResolvedCacheEntry::Found(Box::new(media.clone())));
+        self.persist_disk_cache();
+        Ok(Some(ResolvedMediaResult {
+            media,
+            list_entry: None,
+        }))
     }
 
     pub async fn resolve(

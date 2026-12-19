@@ -19,6 +19,8 @@ export interface SettingsFormState {
   thresholdPercent: string;
   pollIntervalSeconds: string;
   webPort: string;
+  notifyOnSync: boolean;
+  startMinimized: boolean;
 }
 
 export type SettingsErrors = Partial<Record<keyof SettingsFormState, string>>;
@@ -43,6 +45,8 @@ function toFormState(
       ),
     ),
     webPort: String(settings?.sync.webPort || defaults.webSyncPort),
+    notifyOnSync: settings?.sync.notifyOnSync ?? true,
+    startMinimized: settings?.sync.startMinimized ?? false,
   };
 }
 
@@ -152,6 +156,8 @@ export function useSettings(metadata: AppMetadata) {
           thresholdPercent: Number(form.thresholdPercent),
           pollIntervalMs: Number(form.pollIntervalSeconds) * 1000,
           webPort: Number(form.webPort),
+          notifyOnSync: form.notifyOnSync,
+          startMinimized: form.startMinimized,
         },
       };
 

@@ -1,6 +1,7 @@
 use crate::domain::models::{
     AuthProfile, DiscordHealth, HealthSnapshot, MediaInfo, MediaListStatus, ParsedTitle,
-    PlaybackStatus, SaveProgressDates, SavedProgress, UserIdentifier, UserMediaListEntry,
+    PlaybackStatus, SaveProgressDates, SavedProgress, ScoreFormat, UserIdentifier,
+    UserMediaListEntry,
 };
 use crate::domain::presence::DiscordActivity;
 use crate::error::AppResult;
@@ -16,6 +17,10 @@ pub trait AnimeClient: Send + Sync {
         user: &UserIdentifier,
     ) -> AppResult<Vec<UserMediaListEntry>>;
     async fn search_anime(&self, query: &str) -> AppResult<Vec<MediaInfo>>;
+
+    async fn get_media_by_id(&self, _media_id: i64) -> AppResult<Option<MediaInfo>> {
+        Ok(None)
+    }
 
     /// Executes multiple search queries; implementations can override this to batch via GraphQL aliases.
     async fn search_anime_batch(&self, queries: &[String]) -> AppResult<Vec<MediaInfo>> {
@@ -38,6 +43,22 @@ pub trait AnimeClient: Send + Sync {
         status: Option<MediaListStatus>,
         dates: Option<SaveProgressDates>,
     ) -> AppResult<SavedProgress>;
+
+    fn score_format(&self) -> ScoreFormat {
+        ScoreFormat::Point10
+    }
+
+    async fn update_list_entry(
+        &self,
+        media_id: i64,
+        progress: Option<u32>,
+        status: Option<MediaListStatus>,
+        _score_raw: Option<u32>,
+        dates: Option<SaveProgressDates>,
+    ) -> AppResult<SavedProgress> {
+        self.save_progress(media_id, progress.unwrap_or(0), status, dates)
+            .await
+    }
 }
 
 #[async_trait]

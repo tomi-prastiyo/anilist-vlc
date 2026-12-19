@@ -1,38 +1,75 @@
-import { useEffect, useState } from 'react';
-import { LayoutDashboard, LogOut, Settings } from 'lucide-react';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { BookOpen, LayoutDashboard, LogOut, Settings } from 'lucide-react';
 import {
   getHiyoriBackdrop,
   HIYORI_ASSETS,
-  loadHiyoriBackdrop,
-  saveHiyoriBackdrop,
-  type HiyoriBackdropId,
-} from './shared/hiyoriTheme';
+  loadHiyoriVisualPrefs,
+  resolveEffectiveTheme,
+  saveHiyoriVisualPrefs,
+  type HiyoriVisualPrefs,
+} from './shared';
 import { useAppMetadata } from './hooks/useAppMetadata';
 import { useAppSnapshot } from './hooks/useAppSnapshot';
 import { desktopClient, isDesktopRuntime } from './services/desktopClient';
 import { AlertBanner } from './components/ui/AlertBanner';
 import { Button } from './components/ui/Button';
+import { TitleBar } from './components/ui/TitleBar';
 import { LoginView } from './features/auth/LoginView';
 import { DashboardView } from './features/dashboard/DashboardView';
+import { LibraryView } from './features/library/LibraryView';
 import { SettingsView } from './features/settings/SettingsView';
 
-type ActiveView = 'dashboard' | 'settings' | 'login';
+type ActiveView = 'dashboard' | 'library' | 'settings' | 'login';
 
 export function App() {
   const metadata = useAppMetadata();
   const { snapshot, loading, refresh } = useAppSnapshot();
   const [view, setView] = useState<ActiveView>('dashboard');
   const [skippedLogin, setSkippedLogin] = useState(false);
-  const [backdropId, setBackdropId] = useState<HiyoriBackdropId>(() =>
-    loadHiyoriBackdrop(),
+  const [thresholdPercent, setThresholdPercent] = useState<number>(
+    metadata.defaults.syncThresholdPercent,
+  );
+  const [visualPrefs, setVisualPrefs] = useState<HiyoriVisualPrefs>(() =>
+    loadHiyoriVisualPrefs(),
   );
 
-  const activeBackdrop = getHiyoriBackdrop(backdropId);
+  const activePreset = getHiyoriBackdrop(visualPrefs.backdropId);
+  const useCustomBackdrop =
+    visualPrefs.backdropId === 'custom' &&
+    Boolean(visualPrefs.customBackdropDataUrl);
+  const backdropSrc = useCustomBackdrop
+    ? visualPrefs.customBackdropDataUrl!
+    : activePreset.src;
+  const backdropVariant = useCustomBackdrop ? 'custom' : activePreset.variant;
 
-  const handleSelectBackdrop = (id: HiyoriBackdropId) => {
-    setBackdropId(id);
-    saveHiyoriBackdrop(id);
+  const handleUpdateVisualPrefs = (patch: Partial<HiyoriVisualPrefs>) => {
+    setVisualPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveHiyoriVisualPrefs(next);
+      return next;
+    });
   };
+
+  useEffect(() => {
+    const applyTheme = () => {
+      document.documentElement.dataset.theme = resolveEffectiveTheme(
+        visualPrefs.themeMode,
+      );
+    };
+    applyTheme();
+    if (visualPrefs.themeMode !== 'system') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    mq.addEventListener('change', applyTheme);
+    return () => mq.removeEventListener('change', applyTheme);
+  }, [visualPrefs.themeMode]);
+
+  useEffect(() => {
+    if (!isDesktopRuntime() || view === 'settings') return;
+    void desktopClient
+      .getConfig()
+      .then((cfg) => setThresholdPercent(cfg.sync.thresholdPercent))
+      .catch(() => {});
+  }, [view]);
 
   const isAuthenticated = Boolean(snapshot?.health.anilist.authenticated);
   const profile = snapshot?.health.anilist.profile;
@@ -64,20 +101,34 @@ export function App() {
     setView('login');
   };
 
+  const rootStyle = {
+    '--hiyori-backdrop-opacity': String(visualPrefs.backdropOpacity),
+  } as CSSProperties;
+
   return (
-    <div className="app-root">
+    <div className="app-root" style={rootStyle}>
+      <TitleBar
+        appName={metadata.appName}
+        nowPlaying={snapshot?.nowPlaying ?? null}
+        autoSyncPaused={Boolean(snapshot?.autoSyncPaused)}
+      />
+
       <div className="hiyori-backdrop" aria-hidden="true">
         <img
-          src={activeBackdrop.src}
+          src={backdropSrc}
           alt=""
-          className={`hiyori-backdrop-art hiyori-backdrop-art--${activeBackdrop.variant}`}
+          className={`hiyori-backdrop-art hiyori-backdrop-art--${backdropVariant}`}
         />
-        <span className="sakura-petal sakura-petal-1" />
-        <span className="sakura-petal sakura-petal-2" />
-        <span className="sakura-petal sakura-petal-3" />
-        <span className="sakura-petal sakura-petal-4" />
-        <span className="sakura-petal sakura-petal-5" />
-        <span className="sakura-petal sakura-petal-6" />
+        {visualPrefs.sakuraPetalsEnabled && (
+          <>
+            <span className="sakura-petal sakura-petal-1" />
+            <span className="sakura-petal sakura-petal-2" />
+            <span className="sakura-petal sakura-petal-3" />
+            <span className="sakura-petal sakura-petal-4" />
+            <span className="sakura-petal sakura-petal-5" />
+            <span className="sakura-petal sakura-petal-6" />
+          </>
+        )}
       </div>
 
       <div className="app-shell">
@@ -122,6 +173,14 @@ export function App() {
             </button>
             <button
               type="button"
+              className={`nav-tab ${effectiveView === 'library' ? 'active' : ''}`}
+              onClick={() => setView('library')}
+            >
+              <BookOpen size={15} />
+              Library
+            </button>
+            <button
+              type="button"
               className={`nav-tab ${effectiveView === 'settings' ? 'active' : ''}`}
               onClick={() => setView('settings')}
             >
@@ -158,16 +217,23 @@ export function App() {
               setView('dashboard');
             }}
           />
+        ) : effectiveView === 'library' ? (
+          <LibraryView
+            authenticated={isAuthenticated}
+            onOpenLogin={() => setView('login')}
+          />
         ) : effectiveView === 'settings' ? (
           <SettingsView
             metadata={metadata}
-            backdropId={backdropId}
-            onSelectBackdrop={handleSelectBackdrop}
+            visualPrefs={visualPrefs}
+            onUpdateVisualPrefs={handleUpdateVisualPrefs}
           />
         ) : (
           <DashboardView
             snapshot={snapshot}
             metadata={metadata}
+            thresholdPercent={thresholdPercent}
+            onSnapshotRefresh={refresh}
             onOpenLogin={() => setView('login')}
             onLogout={handleLogout}
           />

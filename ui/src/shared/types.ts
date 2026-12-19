@@ -15,6 +15,20 @@ export type MediaFormat =
   | 'ONA'
   | 'MUSIC';
 
+export type ScoreFormat =
+  | 'POINT_100'
+  | 'POINT_10_DECIMAL'
+  | 'POINT_10'
+  | 'POINT_5'
+  | 'POINT_3'
+  | 'UNKNOWN';
+
+export interface NextAiringEpisode {
+  airingAt: number;
+  episode: number;
+  timeUntilAiring: number;
+}
+
 export type AnimeReleaseStatus =
   | 'RELEASING'
   | 'FINISHED'
@@ -52,7 +66,31 @@ export interface MediaInfo {
   season?: string;
   year?: number;
   status?: AnimeReleaseStatus;
+  nextAiringEpisode?: NextAiringEpisode;
   siteUrl: string;
+}
+
+export interface UserMediaListEntry {
+  mediaId: number;
+  progress: number;
+  status: MediaListStatus;
+  scoreRaw?: number;
+  updatedAt?: number;
+  startedAt?: { year?: number; month?: number; day?: number };
+  completedAt?: { year?: number; month?: number; day?: number };
+  media: MediaInfo;
+}
+
+export interface UserLibraryResponse {
+  entries: UserMediaListEntry[];
+  scoreFormat: ScoreFormat;
+}
+
+export interface UpdateLibraryEntryInput {
+  mediaId: number;
+  progress?: number;
+  status?: MediaListStatus;
+  scoreRaw?: number;
 }
 
 export interface AuthProfile {
@@ -86,6 +124,9 @@ export interface SyncPreferences {
   thresholdPercent: number;
   pollIntervalMs: number;
   webPort: number;
+  autoSyncPaused?: boolean;
+  notifyOnSync?: boolean;
+  startMinimized?: boolean;
 }
 
 export interface AppSettings {
@@ -153,6 +194,8 @@ export interface NowPlayingState {
   media?: MediaInfo;
   syncStatus: SyncStatus;
   syncMessage?: string;
+  episodeOffset?: number;
+  isCustomMapped?: boolean;
 }
 
 export interface SyncHistoryItem {
@@ -164,6 +207,9 @@ export interface SyncHistoryItem {
   source: PlaybackSource;
   syncedAt: number;
   coverImage?: string;
+  previousProgress?: number;
+  previousStatus?: MediaListStatus;
+  undone?: boolean;
 }
 
 export interface SyncProgressResult {
@@ -174,6 +220,18 @@ export interface SyncProgressResult {
   title: string;
   episode: number;
   status: MediaListStatus;
+  previousProgress?: number;
+  previousStatus?: MediaListStatus;
+}
+
+export interface TitleMappingRule {
+  key: string;
+  displayTitle: string;
+  mediaId: number;
+  mediaTitle: string;
+  coverImage?: string;
+  episodeOffset: number;
+  updatedAt: number;
 }
 
 export interface AppSnapshot {
@@ -181,6 +239,7 @@ export interface AppSnapshot {
   nowPlaying: NowPlayingState | null;
   rateLimit: RateLimitInfo;
   syncHistory: SyncHistoryItem[];
+  autoSyncPaused?: boolean;
 }
 
 export interface MetadataDefaults {

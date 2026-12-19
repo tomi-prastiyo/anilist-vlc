@@ -6,7 +6,12 @@ import type {
   AppSettingsPatch,
   AppSnapshot,
   AuthProfile,
+  MediaInfo,
   SyncProgressResult,
+  TitleMappingRule,
+  UpdateLibraryEntryInput,
+  UserLibraryResponse,
+  UserMediaListEntry,
   VlcSettings,
   VlcTestResult,
 } from '../shared';
@@ -67,6 +72,36 @@ export const desktopClient = {
     };
   },
   manualSync: () => invokeChecked<SyncProgressResult | null>('manual_sync'),
+  searchAniListMedia: (query: string) =>
+    invokeChecked<MediaInfo[]>('search_anilist_media', { query }),
+  overrideCurrentMedia: (
+    mediaId: number,
+    episodeOffset: number,
+    rememberMapping: boolean,
+  ) =>
+    invokeChecked<AppSnapshot>('override_current_media', {
+      mediaId,
+      episodeOffset,
+      rememberMapping,
+    }),
+  undoSync: (historyId: string) =>
+    invokeChecked<SyncProgressResult>('undo_sync', { historyId }),
+  setAutoSyncPaused: (paused: boolean) =>
+    invokeChecked<AppSettings>('set_auto_sync_paused', { paused }),
+  listTitleMappings: () =>
+    invokeChecked<TitleMappingRule[]>('list_title_mappings'),
+  deleteTitleMapping: (key: string) =>
+    invokeChecked<TitleMappingRule[]>('delete_title_mapping', { key }),
+  openExternalUrl: (url: string) =>
+    invokeChecked<void>('open_external_url', { url }),
+  getUserLibrary: (forceRefresh = false) =>
+    invokeChecked<UserLibraryResponse>('get_user_library', { forceRefresh }),
+  updateLibraryEntry: (input: UpdateLibraryEntryInput) =>
+    invokeChecked<UserMediaListEntry>('update_library_entry', { input }),
+  getAutostartEnabled: () =>
+    invokeChecked<boolean>('get_autostart_enabled'),
+  setAutostartEnabled: (enabled: boolean) =>
+    invokeChecked<boolean>('set_autostart_enabled', { enabled }),
   testVlcConnection: (vlc: VlcSettings) =>
     invokeChecked<VlcTestResult>('test_vlc_connection', { vlc }),
   restartServices: () => invokeChecked<void>('restart_services'),

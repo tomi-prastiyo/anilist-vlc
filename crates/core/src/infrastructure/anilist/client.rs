@@ -1,7 +1,8 @@
 use crate::config::defaults::{AniListEndpoints, RateLimitDefaults};
 use crate::domain::models::{
     AnimeReleaseStatus, AuthProfile, FuzzyDate, MediaFormat, MediaInfo, MediaListStatus,
-    SaveProgressDates, SavedProgress, UserIdentifier, UserMediaListEntry,
+    NextAiringEpisode, SaveProgressDates, SavedProgress, ScoreFormat, UserIdentifier,
+    UserMediaListEntry,
 };
 use crate::domain::ports::AnimeClient;
 use crate::error::{AppError, AppResult};
@@ -27,6 +28,7 @@ const MEDIA_FIELDS: &str = "
   status
   season
   startDate { year }
+  nextAiringEpisode { airingAt episode timeUntilAiring }
 ";
 
 #[derive(Debug, Deserialize)]
@@ -64,6 +66,7 @@ struct RawMedia {
     status: Option<AnimeReleaseStatus>,
     season: Option<String>,
     start_date: Option<RawStartDate>,
+    next_airing_episode: Option<NextAiringEpisode>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -103,7 +106,20 @@ struct MediaListCollectionResponse {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawMediaListOptions {
+    score_format: Option<ScoreFormat>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawCollectionUser {
+    media_list_options: Option<RawMediaListOptions>,
+}
+
+#[derive(Debug, Deserialize)]
 struct RawCollection {
+    user: Option<RawCollectionUser>,
     lists: Option<Vec<RawList>>,
 }
 
@@ -118,6 +134,8 @@ struct RawListEntry {
     media_id: i64,
     progress: u32,
     status: MediaListStatus,
+    score_raw: Option<f64>,
+    updated_at: Option<u64>,
     started_at: Option<FuzzyDate>,
     completed_at: Option<FuzzyDate>,
     media: RawMedia,
@@ -127,6 +145,12 @@ struct RawListEntry {
 struct PageSearchResponse {
     #[serde(rename = "Page")]
     page: Option<RawPage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MediaByIdResponse {
+    #[serde(rename = "Media")]
+    media: Option<RawMedia>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -146,8 +170,17 @@ struct RawSavedEntry {
     media_id: i64,
     progress: u32,
     status: MediaListStatus,
+    score_raw: Option<f64>,
     started_at: Option<FuzzyDate>,
     completed_at: Option<FuzzyDate>,
+}
+
+fn normalize_score_raw(raw: Option<f64>) -> Option<u32> {
+    let val = raw?;
+    if !val.is_finite() || val <= 0.0 {
+        return None;
+    }
+    Some(val.round().clamp(0.0, 100.0) as u32)
 }
 
 fn map_media(raw: RawMedia) -> MediaInfo {
@@ -167,6 +200,7 @@ fn map_media(raw: RawMedia) -> MediaInfo {
         status: raw.status,
         season: raw.season,
         year: raw.start_date.and_then(|d| d.year),
+        next_airing_episode: raw.next_airing_episode,
         site_url: format!("{}/{id}", AniListEndpoints::ANIME_BASE_URL),
     }
 }
@@ -177,6 +211,7 @@ pub struct AniListClient {
     http: reqwest::Client,
     endpoint: String,
     access_token: RwLock<String>,
+    score_format: RwLock<ScoreFormat>,
     limiter: Arc<RateLimitManager>,
 }
 
@@ -204,6 +239,7 @@ impl AniListClient {
             http,
             endpoint,
             access_token: RwLock::new(access_token),
+            score_format: RwLock::new(ScoreFormat::Point10),
             limiter,
         }
     }
@@ -331,11 +367,16 @@ impl AnimeClient for AniListClient {
             "
             query ($userId: Int, $userName: String) {{
               MediaListCollection(userId: $userId, userName: $userName, type: ANIME) {{
+                user {{
+                  mediaListOptions {{ scoreFormat }}
+                }}
                 lists {{
                   entries {{
                     mediaId
                     progress
                     status
+                    scoreRaw: score(format: POINT_100)
+                    updatedAt
                     startedAt {{ year month day }}
                     completedAt {{ year month day }}
                     media {{ {MEDIA_FIELDS} }}
@@ -353,6 +394,19 @@ impl AnimeClient for AniListClient {
 
         let data: MediaListCollectionResponse =
             self.query(&graphql, variables, false, None).await?;
+        if let Some(fmt) = data
+            .collection
+            .as_ref()
+            .and_then(|c| c.user.as_ref())
+            .and_then(|u| u.media_list_options.as_ref())
+            .and_then(|opts| opts.score_format)
+        {
+            *self
+                .score_format
+                .write()
+                .expect("score format lock poisoned") = fmt;
+        }
+
         let mut by_media_id: HashMap<i64, UserMediaListEntry> = HashMap::new();
 
         for list in data.collection.and_then(|c| c.lists).unwrap_or_default() {
@@ -367,6 +421,8 @@ impl AnimeClient for AniListClient {
                             media_id: item.media_id,
                             progress: item.progress,
                             status: item.status,
+                            score_raw: normalize_score_raw(item.score_raw),
+                            updated_at: item.updated_at,
                             started_at: item.started_at,
                             completed_at: item.completed_at,
                             media: map_media(item.media),
@@ -409,6 +465,27 @@ impl AnimeClient for AniListClient {
             .page
             .map(|p| p.media.into_iter().map(map_media).collect())
             .unwrap_or_default())
+    }
+
+    async fn get_media_by_id(&self, media_id: i64) -> AppResult<Option<MediaInfo>> {
+        let graphql = format!(
+            "
+            query ($id: Int) {{
+              Media(id: $id, type: ANIME) {{
+                {MEDIA_FIELDS}
+              }}
+            }}
+            "
+        );
+
+        let res: AppResult<MediaByIdResponse> = self
+            .query(&graphql, json!({ "id": media_id }), false, None)
+            .await;
+        match res {
+            Ok(data) => Ok(data.media.map(map_media)),
+            Err(AppError::AniList(msg)) if msg.to_lowercase().contains("not found") => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     /// Executes multiple search queries inside a single aliased GraphQL HTTP POST request.
@@ -463,6 +540,10 @@ impl AnimeClient for AniListClient {
         Ok(results)
     }
 
+    fn score_format(&self) -> ScoreFormat {
+        *self.score_format.read().expect("score format lock poisoned")
+    }
+
     async fn save_progress(
         &self,
         media_id: i64,
@@ -470,16 +551,40 @@ impl AnimeClient for AniListClient {
         status: Option<MediaListStatus>,
         dates: Option<SaveProgressDates>,
     ) -> AppResult<SavedProgress> {
-        let mut var_defs = vec!["$mediaId: Int", "$progress: Int"];
-        let mut field_args = vec!["mediaId: $mediaId", "progress: $progress"];
+        self.update_list_entry(media_id, Some(progress), status, None, dates)
+            .await
+    }
+
+    async fn update_list_entry(
+        &self,
+        media_id: i64,
+        progress: Option<u32>,
+        status: Option<MediaListStatus>,
+        score_raw: Option<u32>,
+        dates: Option<SaveProgressDates>,
+    ) -> AppResult<SavedProgress> {
+        let mut var_defs = vec!["$mediaId: Int"];
+        let mut field_args = vec!["mediaId: $mediaId"];
         let mut variables = Map::new();
         variables.insert("mediaId".to_string(), json!(media_id));
-        variables.insert("progress".to_string(), json!(progress));
+
+        if let Some(progress) = progress {
+            var_defs.push("$progress: Int");
+            field_args.push("progress: $progress");
+            variables.insert("progress".to_string(), json!(progress));
+        }
 
         if let Some(status) = status {
             var_defs.push("$status: MediaListStatus");
             field_args.push("status: $status");
             variables.insert("status".to_string(), serde_json::to_value(status)?);
+        }
+
+        if let Some(score) = score_raw {
+            let clamped = score.min(100);
+            var_defs.push("$scoreRaw: Int");
+            field_args.push("scoreRaw: $scoreRaw");
+            variables.insert("scoreRaw".to_string(), json!(clamped));
         }
 
         if let Some(ref dates) = dates {
@@ -505,6 +610,7 @@ impl AnimeClient for AniListClient {
                 mediaId
                 progress
                 status
+                scoreRaw: score(format: POINT_100)
                 startedAt {{ year month day }}
                 completedAt {{ year month day }}
               }}
@@ -522,6 +628,7 @@ impl AnimeClient for AniListClient {
             media_id: data.entry.media_id,
             progress: data.entry.progress,
             status: data.entry.status,
+            score_raw: normalize_score_raw(data.entry.score_raw),
             started_at: data.entry.started_at,
             completed_at: data.entry.completed_at,
         })
