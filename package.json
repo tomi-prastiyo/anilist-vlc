@@ -1,6 +1,6 @@
 {
   "name": "anilist-vlc",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Auto-sync your local VLC and Web anime playback to AniList with Discord Rich Presence",
   "scripts": {
     "dev": "tauri dev",
