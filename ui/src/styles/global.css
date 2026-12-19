@@ -32,6 +32,10 @@ body {
   overflow: hidden;
 }
 
+.app-root[data-hiyori='off'] {
+  --bg-surface: var(--bg-surface-solid);
+}
+
 /* Custom Frameless TitleBar */
 .titlebar {
   position: relative;
@@ -60,9 +64,8 @@ body {
   width: 18px;
   height: 18px;
   border-radius: 4px;
-  object-fit: cover;
-  object-position: 34% 20%;
-  border: 1px solid var(--border-strong);
+  object-fit: contain;
+  object-position: center;
   flex-shrink: 0;
 }
 
@@ -1201,6 +1204,25 @@ body {
   width: 92px;
   height: 122px;
   flex-shrink: 0;
+}
+
+.login-logo-box {
+  width: 64px;
+  height: 64px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-alt);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.login-logo-img {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  display: block;
 }
 
 .login-showcase-portrait {

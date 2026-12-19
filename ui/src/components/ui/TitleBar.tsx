@@ -1,20 +1,22 @@
 import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Copy, Minus, Square, X } from 'lucide-react';
+import appLogo from '../../assets/app-logo.png';
 import { isDesktopRuntime } from '../../services/desktopClient';
-import { HIYORI_ASSETS } from '../../shared';
 import type { NowPlayingState } from '../../shared';
 
 interface TitleBarProps {
   appName: string;
   nowPlaying: NowPlayingState | null;
   autoSyncPaused: boolean;
+  hiyoriThemeEnabled: boolean;
 }
 
 export function TitleBar({
   appName,
   nowPlaying,
   autoSyncPaused,
+  hiyoriThemeEnabled,
 }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
   const desktop = isDesktopRuntime();
@@ -58,7 +60,9 @@ export function TitleBar({
     ? `${nowPlaying.media?.title || nowPlaying.parsedTitle}${nowPlaying.episode !== null ? ` · Ep ${nowPlaying.episode}` : ''}`
     : autoSyncPaused
       ? 'Auto-Sync Paused'
-      : 'Ready in library';
+      : hiyoriThemeEnabled
+        ? 'Ready in library'
+        : 'Ready';
 
   const handleMinimize = () => {
     if (!desktop) return;
@@ -79,7 +83,7 @@ export function TitleBar({
     <div className="titlebar">
       <div className="titlebar-drag" data-tauri-drag-region>
         <img
-          src={HIYORI_ASSETS.sakura}
+          src={appLogo}
           alt=""
           className="titlebar-icon"
           data-tauri-drag-region

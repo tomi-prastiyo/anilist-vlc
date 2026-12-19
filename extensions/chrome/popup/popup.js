@@ -161,12 +161,18 @@ document.addEventListener('DOMContentLoaded', () => {
   const addBtn = document.getElementById('add-custom-btn');
   const errorEl = document.getElementById('custom-error');
   const iframeToggle = document.getElementById('toggle-iframe-players');
+  const hiyoriToggle = document.getElementById('toggle-hiyori-theme');
+
+  function applyHiyoriTheme(enabled) {
+    document.body.classList.toggle('no-hiyori', !enabled);
+  }
 
   const keys = [
     ...SITES.map((s) => `enable_${s.key}`),
     'desktop_port',
     'custom_sites',
     'enable_iframe_players',
+    'enable_hiyori_theme',
   ];
 
   let currentSites = [];
@@ -255,6 +261,11 @@ document.addEventListener('DOMContentLoaded', () => {
     currentSites = Array.isArray(result.custom_sites) ? result.custom_sites : [];
     renderCustomSites(currentSites);
     iframeToggle.checked = Boolean(result.enable_iframe_players);
+    if (hiyoriToggle) {
+      const hiyoriEnabled = result.enable_hiyori_theme !== false;
+      hiyoriToggle.checked = hiyoriEnabled;
+      applyHiyoriTheme(hiyoriEnabled);
+    }
     portInput.value = String(result.desktop_port || DEFAULT_PORT);
     refreshDesktopStatus();
   });
@@ -269,6 +280,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if ('enable_iframe_players' in changes) {
       iframeToggle.checked = Boolean(changes.enable_iframe_players.newValue);
+    }
+    if ('enable_hiyori_theme' in changes && hiyoriToggle) {
+      const hiyoriEnabled = changes.enable_hiyori_theme.newValue !== false;
+      hiyoriToggle.checked = hiyoriEnabled;
+      applyHiyoriTheme(hiyoriEnabled);
     }
   });
 
@@ -334,6 +350,14 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     });
   });
+
+  if (hiyoriToggle) {
+    hiyoriToggle.addEventListener('change', () => {
+      const enabled = hiyoriToggle.checked;
+      applyHiyoriTheme(enabled);
+      chrome.storage.local.set({ enable_hiyori_theme: enabled });
+    });
+  }
 
   portInput.addEventListener('change', () => {
     const port = Number(portInput.value);

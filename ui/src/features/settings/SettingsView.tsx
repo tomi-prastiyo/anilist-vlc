@@ -147,19 +147,21 @@ export function SettingsView({
 
   return (
     <div className="stack-md">
-      <section className="hiyori-settings-banner" aria-label="Hiyori Shiina Theme">
-        <img
-          src={HIYORI_ASSETS.sunset}
-          alt=""
-          className="hiyori-settings-banner-art"
-          aria-hidden="true"
-        />
-        <div className="hiyori-settings-banner-scrim" aria-hidden="true" />
-        <div className="hiyori-settings-banner-body">
-          <h2>Library &amp; Sync Settings</h2>
-          <p>Appearance, backdrop artwork, and playback preferences</p>
-        </div>
-      </section>
+      {visualPrefs.hiyoriThemeEnabled && (
+        <section className="hiyori-settings-banner" aria-label="Hiyori Shiina Theme">
+          <img
+            src={HIYORI_ASSETS.sunset}
+            alt=""
+            className="hiyori-settings-banner-art"
+            aria-hidden="true"
+          />
+          <div className="hiyori-settings-banner-scrim" aria-hidden="true" />
+          <div className="hiyori-settings-banner-body">
+            <h2>Library &amp; Sync Settings</h2>
+            <p>Appearance, backdrop artwork, and playback preferences</p>
+          </div>
+        </section>
+      )}
 
       {saveMessage && <AlertBanner tone="success" message={saveMessage} />}
       {saveError && <AlertBanner tone="error" message={saveError} />}
@@ -205,11 +207,28 @@ export function SettingsView({
             </div>
           </div>
 
-          <div
-            className="hiyori-gallery-grid"
-            role="radiogroup"
-            aria-label="Hiyori Theme Backdrop"
-          >
+          <label className="toggle-row">
+            <span>
+              Enable Hiyori Shiina Theme (backdrops, artwork &amp; petals)
+            </span>
+            <input
+              type="checkbox"
+              checked={visualPrefs.hiyoriThemeEnabled}
+              onChange={(e) =>
+                onUpdateVisualPrefs({
+                  hiyoriThemeEnabled: e.currentTarget.checked,
+                })
+              }
+            />
+          </label>
+
+          {visualPrefs.hiyoriThemeEnabled && (
+            <>
+              <div
+                className="hiyori-gallery-grid"
+                role="radiogroup"
+                aria-label="Hiyori Theme Backdrop"
+              >
             {HIYORI_BACKDROPS.map((opt) => {
               const active = visualPrefs.backdropId === opt.id;
               return (
@@ -353,6 +372,8 @@ export function SettingsView({
               />
             </label>
           </div>
+            </>
+          )}
         </div>
       </Card>
 

@@ -25,6 +25,7 @@ import { QuickRatingModal } from './QuickRatingModal';
 
 interface LibraryViewProps {
   authenticated: boolean;
+  hiyoriThemeEnabled: boolean;
   onOpenLogin: () => void;
 }
 
@@ -65,7 +66,11 @@ function matchesTab(entry: UserMediaListEntry, tab: FilterTab): boolean {
   return entry.status === tab;
 }
 
-export function LibraryView({ authenticated, onOpenLogin }: LibraryViewProps) {
+export function LibraryView({
+  authenticated,
+  hiyoriThemeEnabled,
+  onOpenLogin,
+}: LibraryViewProps) {
   const [entries, setEntries] = useState<UserMediaListEntry[]>([]);
   const [scoreFormat, setScoreFormat] = useState<ScoreFormat>('POINT_10');
   const [activeTab, setActiveTab] = useState<FilterTab>('WATCHING');
@@ -226,13 +231,15 @@ export function LibraryView({ authenticated, onOpenLogin }: LibraryViewProps) {
         icon={<BookOpen size={18} />}
       >
         <div className="hiyori-idle-layout">
-          <div className="hiyori-idle-frame">
-            <img
-              src={HIYORI_ASSETS.library}
-              alt="Hiyori Shiina in the library"
-              className="hiyori-idle-library-img"
-            />
-          </div>
+          {hiyoriThemeEnabled && (
+            <div className="hiyori-idle-frame">
+              <img
+                src={HIYORI_ASSETS.library}
+                alt="Hiyori Shiina in the library"
+                className="hiyori-idle-library-img"
+              />
+            </div>
+          )}
           <div className="hiyori-idle-content">
             <div className="hiyori-idle-quote">
               <BookOpen size={15} />

@@ -26,6 +26,7 @@ interface NowPlayingCardProps {
   syncing: boolean;
   thresholdPercent: number;
   autoSyncPaused: boolean;
+  hiyoriThemeEnabled: boolean;
   onManualSync: () => void;
   onOpenOverride: () => void;
   onOpenExternal: (url: string) => void;
@@ -46,6 +47,7 @@ export function NowPlayingCard({
   syncing,
   thresholdPercent,
   autoSyncPaused,
+  hiyoriThemeEnabled,
   onManualSync,
   onOpenOverride,
   onOpenExternal,
@@ -82,17 +84,23 @@ export function NowPlayingCard({
         }
       >
         <div className="hiyori-idle-layout">
-          <div className="hiyori-idle-frame">
-            <img
-              src={HIYORI_ASSETS.library}
-              alt="Hiyori Shiina reading in the library"
-              className="hiyori-idle-library-img"
-            />
-          </div>
+          {hiyoriThemeEnabled && (
+            <div className="hiyori-idle-frame">
+              <img
+                src={HIYORI_ASSETS.library}
+                alt="Hiyori Shiina reading in the library"
+                className="hiyori-idle-library-img"
+              />
+            </div>
+          )}
           <div className="hiyori-idle-content">
             <div className="hiyori-idle-quote">
-              <BookOpen size={15} />
-              <span>{getTimeOfDayHiyoriQuote()}</span>
+              {hiyoriThemeEnabled ? <BookOpen size={15} /> : <Film size={15} />}
+              <span>
+                {hiyoriThemeEnabled
+                  ? getTimeOfDayHiyoriQuote()
+                  : 'Nothing Playing'}
+              </span>
             </div>
             <p className="ui-card-subtitle">
               Play an anime episode in VLC, MPC-HC/BE, mpv, PotPlayer, Windows

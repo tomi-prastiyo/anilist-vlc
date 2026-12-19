@@ -72,6 +72,10 @@ test('Chrome extension manifest.json is valid and all referenced files exist', (
   assert.equal(popupSrc.includes('*://${host}/*'), false);
   const popupHtmlSrc = fs.readFileSync(path.join(extDir, 'popup/index.html'), 'utf8');
   assert.ok(popupHtmlSrc.includes('iframe-notice'));
+  assert.ok(popupHtmlSrc.includes('../icons/icon.png'));
+  assert.ok(popupHtmlSrc.includes('toggle-hiyori-theme'));
+  assert.ok(popupSrc.includes('enable_hiyori_theme'));
+  assert.ok(popupSrc.includes('no-hiyori'));
 
   for (const cs of manifest.content_scripts) {
     assert.ok(cs.js.includes('shared/hostUtils.js'), `Missing hostUtils in ${cs.matches}`);

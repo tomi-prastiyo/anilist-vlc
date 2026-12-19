@@ -9,7 +9,7 @@
   <header class="header">
     <div class="header-top">
       <div class="header-brand">
-        <img src="../icons/hiyori-shiina.jpg" alt="Hiyori Shiina" class="header-avatar">
+        <img src="../icons/icon.png" alt="AniList Web Sync" class="header-avatar">
         <h3>AniList Web Sync</h3>
       </div>
       <span id="desktop-status" class="status-pill offline">Checking...</span>
@@ -53,9 +53,22 @@
       </div>
     </section>
 
-    <section class="popup-card port-card">
-      <label for="desktop-port">Desktop Port</label>
-      <input id="desktop-port" type="number" min="1" max="65535" value="47392">
+    <section class="popup-card">
+      <div class="toggle-row">
+        <div class="toggle-info">
+          <span class="title">Hiyori Theme</span>
+          <span class="subtitle">Header illustration background</span>
+        </div>
+        <label class="switch">
+          <input id="toggle-hiyori-theme" type="checkbox" checked>
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="card-divider"></div>
+      <div class="port-row">
+        <label for="desktop-port">Desktop Port</label>
+        <input id="desktop-port" type="number" min="1" max="65535" value="47392">
+      </div>
     </section>
   </main>
 

@@ -35,6 +35,7 @@ interface DashboardViewProps {
   snapshot: AppSnapshot | null;
   metadata: AppMetadata;
   thresholdPercent: number;
+  hiyoriThemeEnabled: boolean;
   onSnapshotRefresh: () => Promise<void>;
   onOpenLogin: () => void;
   onLogout: () => Promise<void>;
@@ -51,6 +52,7 @@ export function DashboardView({
   snapshot,
   metadata,
   thresholdPercent,
+  hiyoriThemeEnabled,
   onSnapshotRefresh,
   onOpenLogin,
   onLogout,
@@ -286,6 +288,7 @@ export function DashboardView({
         syncing={syncing}
         thresholdPercent={thresholdPercent}
         autoSyncPaused={autoSyncPaused}
+        hiyoriThemeEnabled={hiyoriThemeEnabled}
         onManualSync={handleManualSync}
         onOpenOverride={() => setOverrideOpen(true)}
         onOpenExternal={(url) => void handleOpenExternal(url)}

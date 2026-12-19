@@ -20,6 +20,7 @@ export interface HiyoriBackdropOption {
 }
 
 export interface HiyoriVisualPrefs {
+  hiyoriThemeEnabled: boolean;
   themeMode: HiyoriThemeMode;
   backdropId: HiyoriBackdropSelection;
   backdropOpacity: number;
@@ -73,6 +74,7 @@ export const HIYORI_BACKDROPS: readonly HiyoriBackdropOption[] = [
 export const DEFAULT_HIYORI_BACKDROP: HiyoriBackdropId = 'ln-stand';
 
 export const DEFAULT_HIYORI_VISUAL_PREFS: HiyoriVisualPrefs = {
+  hiyoriThemeEnabled: true,
   themeMode: 'light',
   backdropId: DEFAULT_HIYORI_BACKDROP,
   backdropOpacity: 0.22,
@@ -115,6 +117,10 @@ export function loadHiyoriVisualPrefs(): HiyoriVisualPrefs {
         ? parsed.backdropId
         : DEFAULT_HIYORI_BACKDROP;
       return {
+        hiyoriThemeEnabled:
+          typeof parsed.hiyoriThemeEnabled === 'boolean'
+            ? parsed.hiyoriThemeEnabled
+            : DEFAULT_HIYORI_VISUAL_PREFS.hiyoriThemeEnabled,
         themeMode: isValidThemeMode(parsed.themeMode)
           ? parsed.themeMode
           : DEFAULT_HIYORI_VISUAL_PREFS.themeMode,
@@ -126,7 +132,7 @@ export function loadHiyoriVisualPrefs(): HiyoriVisualPrefs {
         sakuraPetalsEnabled:
           typeof parsed.sakuraPetalsEnabled === 'boolean'
             ? parsed.sakuraPetalsEnabled
-            : true,
+            : DEFAULT_HIYORI_VISUAL_PREFS.sakuraPetalsEnabled,
         customBackdropDataUrl: customDataUrl,
       };
     }

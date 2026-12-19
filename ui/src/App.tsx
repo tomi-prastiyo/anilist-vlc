@@ -121,30 +121,37 @@ export function App() {
   } as CSSProperties;
 
   return (
-    <div className="app-root" style={rootStyle}>
+    <div
+      className="app-root"
+      data-hiyori={visualPrefs.hiyoriThemeEnabled ? 'on' : 'off'}
+      style={rootStyle}
+    >
       <TitleBar
         appName={metadata.appName}
         nowPlaying={snapshot?.nowPlaying ?? null}
         autoSyncPaused={Boolean(snapshot?.autoSyncPaused)}
+        hiyoriThemeEnabled={visualPrefs.hiyoriThemeEnabled}
       />
 
-      <div className="hiyori-backdrop" aria-hidden="true">
-        <img
-          src={backdropSrc}
-          alt=""
-          className={`hiyori-backdrop-art hiyori-backdrop-art--${backdropVariant}`}
-        />
-        {visualPrefs.sakuraPetalsEnabled && (
-          <>
-            <span className="sakura-petal sakura-petal-1" />
-            <span className="sakura-petal sakura-petal-2" />
-            <span className="sakura-petal sakura-petal-3" />
-            <span className="sakura-petal sakura-petal-4" />
-            <span className="sakura-petal sakura-petal-5" />
-            <span className="sakura-petal sakura-petal-6" />
-          </>
-        )}
-      </div>
+      {visualPrefs.hiyoriThemeEnabled && (
+        <div className="hiyori-backdrop" aria-hidden="true">
+          <img
+            src={backdropSrc}
+            alt=""
+            className={`hiyori-backdrop-art hiyori-backdrop-art--${backdropVariant}`}
+          />
+          {visualPrefs.sakuraPetalsEnabled && (
+            <>
+              <span className="sakura-petal sakura-petal-1" />
+              <span className="sakura-petal sakura-petal-2" />
+              <span className="sakura-petal sakura-petal-3" />
+              <span className="sakura-petal sakura-petal-4" />
+              <span className="sakura-petal sakura-petal-5" />
+              <span className="sakura-petal sakura-petal-6" />
+            </>
+          )}
+        </div>
+      )}
 
       <div className="app-shell">
         <nav className="workspace-nav" aria-label="Workspace navigation">
@@ -242,6 +249,7 @@ export function App() {
         {effectiveView === 'login' ? (
           <LoginView
             metadata={metadata}
+            hiyoriThemeEnabled={visualPrefs.hiyoriThemeEnabled}
             onAuthenticated={handleAuthenticated}
             onSkip={() => {
               setSkippedLogin(true);
@@ -251,6 +259,7 @@ export function App() {
         ) : effectiveView === 'library' ? (
           <LibraryView
             authenticated={isAuthenticated}
+            hiyoriThemeEnabled={visualPrefs.hiyoriThemeEnabled}
             onOpenLogin={() => setView('login')}
           />
         ) : effectiveView === 'settings' ? (
@@ -264,6 +273,7 @@ export function App() {
             snapshot={snapshot}
             metadata={metadata}
             thresholdPercent={thresholdPercent}
+            hiyoriThemeEnabled={visualPrefs.hiyoriThemeEnabled}
             onSnapshotRefresh={refresh}
             onOpenLogin={() => setView('login')}
             onLogout={handleLogout}
